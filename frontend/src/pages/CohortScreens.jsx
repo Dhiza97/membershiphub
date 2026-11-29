@@ -31,7 +31,7 @@ const STATUS_STYLES = {
 
 const FLOW_STEPS = [
   { title: 'Details', caption: 'Name, branch, dates' },
-  { title: 'Learning plan', caption: 'Instructor and curriculum' },
+  { title: 'Instructor', caption: 'Assign a cohort instructor' },
   { title: 'Students', caption: 'Build the roster' },
   { title: 'Review', caption: 'Confirm readiness' },
 ]
@@ -215,7 +215,7 @@ function EmptyCohorts({ hasCohorts, canCreate, onCreate }) {
   )
 }
 
-export function CohortWizard({ cohort, branches, users, curricula, curriculumVersions, user, busy, onCancel, onSave }) {
+export function CohortWizard({ cohort, branches, users, user, busy, onCancel, onSave }) {
   const initialBranch = cohort?.branch ?? user.branch ?? branches.find((branch) => branch.is_active)?.id ?? ''
   const [draft, setDraft] = useState(() => cohort ? structuredClone(cohort) : {
     branch: initialBranch,
@@ -225,7 +225,6 @@ export function CohortWizard({ cohort, branches, users, curricula, curriculumVer
     end_date: '',
     status: 'DRAFT',
     instructor: null,
-    curriculum_version: null,
     students: [],
   })
   const [step, setStep] = useState(0)
@@ -237,13 +236,7 @@ export function CohortWizard({ cohort, branches, users, curricula, curriculumVer
   const branch = branches.find((item) => item.id === currentBranch)
   const instructors = users.filter((item) => item.branch === currentBranch && item.application_role === 'INSTRUCTOR' && item.is_active)
   const students = users.filter((item) => item.branch === currentBranch && item.application_role === 'STUDENT' && item.is_active)
-  const branchCurricula = curricula.filter((item) => item.branch === currentBranch && item.is_active)
-  const publishedCurriculumVersions = curriculumVersions.filter((version) => (
-    version.status === 'PUBLISHED' && branchCurricula.some((curriculum) => curriculum.id === version.curriculum)
-  ))
   const selectedInstructor = users.find((item) => item.id === Number(draft.instructor))
-  const selectedCurriculumVersion = curriculumVersions.find((version) => version.id === Number(draft.curriculum_version))
-  const selectedCurriculum = curricula.find((item) => item.id === selectedCurriculumVersion?.curriculum)
   const selectedStudents = students.filter((item) => draft.students.includes(item.id))
   const filteredStudents = students.filter((item) => `${fullName(item)} ${item.username}`.toLowerCase().includes(studentSearch.toLowerCase()))
   const filteredInstructors = instructors.filter((item) => `${fullName(item)} ${item.username}`.toLowerCase().includes(instructorSearch.toLowerCase()))
@@ -253,7 +246,6 @@ export function CohortWizard({ cohort, branches, users, curricula, curriculumVer
     { label: 'Description', ready: Boolean(draft.description.trim()) },
     { label: 'Start and end dates', ready: Boolean(draft.start_date && draft.end_date && dateOrderValid) },
     { label: 'One assigned instructor', ready: Boolean(selectedInstructor) },
-    { label: 'Published curriculum', ready: Boolean(selectedCurriculumVersion) },
     { label: 'At least one student', ready: selectedStudents.length > 0 },
   ]
   const canConfirm = checks.every((check) => check.ready)
@@ -359,8 +351,8 @@ export function CohortWizard({ cohort, branches, users, curricula, curriculumVer
           {step === 1 && (
             <div className="max-w-3xl space-y-7">
               <div>
-                <h2 className="text-lg font-semibold">Instructor and learning plan</h2>
-                <p className="mt-1 text-sm text-hub-muted">Assign one active instructor and a published curriculum from {branch?.name ?? 'this branch'}.</p>
+                <h2 className="text-lg font-semibold">Assign an instructor</h2>
+                <p className="mt-1 text-sm text-hub-muted">Choose one active instructor from {branch?.name ?? 'this branch'}.</p>
               </div>
               <section className="space-y-3">
                 <h3 className="text-xs font-bold uppercase text-hub-muted">Assigned instructor</h3>
@@ -381,25 +373,6 @@ export function CohortWizard({ cohort, branches, users, curricula, curriculumVer
                   {filteredInstructors.length === 0 && <p className="px-4 py-8 text-center text-sm text-hub-muted">No active instructors found in this branch.</p>}
                 </div>
                 {draft.instructor && <button type="button" onClick={() => update('instructor', null)} className="text-sm font-semibold text-hub-purple underline underline-offset-4">Remove instructor assignment</button>}
-              </section>
-              <section className="space-y-3">
-                <label className="relative block text-sm font-semibold">Published curriculum
-                  <select value={draft.curriculum_version ?? ''} onChange={(event) => update('curriculum_version', Number(event.target.value) || null)} className="mt-1.5 min-h-11 w-full appearance-none border border-hub-line bg-white px-3 pr-9 text-sm font-normal focus:border-hub-purple focus:outline-none focus:ring-2 focus:ring-hub-purple/15">
-                    <option value="">Choose a curriculum version</option>
-                    {publishedCurriculumVersions.map((version) => {
-                      const curriculum = branchCurricula.find((item) => item.id === version.curriculum)
-                      return <option key={version.id} value={version.id}>{curriculum?.name} · v{version.version_number}</option>
-                    })}
-                  </select>
-                  <ChevronDown className="pointer-events-none absolute bottom-3 right-3 text-hub-muted" size={16} aria-hidden="true" />
-                </label>
-                {selectedCurriculumVersion ? (
-                  <div className="border-y border-hub-line bg-white px-3 py-3">
-                    <p className="text-sm font-semibold">{selectedCurriculum?.name} · Version {selectedCurriculumVersion.version_number}</p>
-                    <p className="mt-1 text-xs text-hub-muted">{selectedCurriculumVersion.topics.length} topic{selectedCurriculumVersion.topics.length === 1 ? '' : 's'} · published {displayDate(selectedCurriculumVersion.published_at)}</p>
-                    <ul className="mt-2 flex flex-wrap gap-2">{selectedCurriculumVersion.topics.map((topic) => <li key={topic.id} className="border border-hub-line px-2 py-1 text-xs">{topic.title}</li>)}</ul>
-                  </div>
-                ) : <p className="text-xs text-hub-muted">{publishedCurriculumVersions.length > 0 ? 'Select a published version for this cohort.' : 'No published curriculum is available for this branch. Create and publish one in Curricula first.'}</p>}
               </section>
             </div>
           )}
@@ -447,7 +420,6 @@ export function CohortWizard({ cohort, branches, users, curricula, curriculumVer
                   <ReviewRow label="Branch">{branch?.name ?? 'Not assigned'}</ReviewRow>
                   <ReviewRow label="Dates">{displayDate(draft.start_date)} to {displayDate(draft.end_date)}</ReviewRow>
                   <ReviewRow label="Instructor">{selectedInstructor ? fullName(selectedInstructor) : 'Not assigned'}</ReviewRow>
-                  <ReviewRow label="Curriculum">{selectedCurriculum && selectedCurriculumVersion ? `${selectedCurriculum.name} · v${selectedCurriculumVersion.version_number}` : 'Not selected'}</ReviewRow>
                   <ReviewRow label="Students">{selectedStudents.length ? selectedStudents.map(fullName).join(', ') : 'None enrolled'}</ReviewRow>
                 </dl>
                 <div className="border-y border-hub-line py-4">
@@ -494,7 +466,6 @@ export function CohortDetail({ cohort, branches, users, user, onBack, onEdit, on
   const branch = branches.find((item) => item.id === cohort.branch)
   const instructor = users.find((item) => item.id === cohort.instructor)
   const roster = cohort.students.map((id) => users.find((item) => item.id === id)).filter(Boolean)
-  const curriculumSnapshot = cohort.curriculum_snapshot
   const availableStudents = users.filter((item) => item.application_role === 'STUDENT' && item.branch === cohort.branch && item.is_active && !cohort.students.includes(item.id))
   const canManage = user.application_role === 'SUPER_ADMIN' || user.application_role === 'BRANCH_ADMIN'
 
@@ -558,14 +529,8 @@ export function CohortDetail({ cohort, branches, users, user, onBack, onEdit, on
             </dl>
           </section>
 
-          <section>
-            <div className="flex items-center justify-between gap-3"><h2 className="text-sm font-semibold">Learning plan</h2>{curriculumSnapshot && <span className="border border-hub-line bg-white px-2 py-1 text-xs font-semibold">Frozen snapshot</span>}</div>
-            {curriculumSnapshot ? (
-              <div className="mt-3 divide-y divide-hub-line border-y border-hub-line bg-white">
-                <div className="px-4 py-3"><p className="text-sm font-semibold">{curriculumSnapshot.curriculum_name} · Version {curriculumSnapshot.version_number}</p><p className="mt-1 text-xs text-hub-muted">Captured {displayDate(curriculumSnapshot.published_at)}</p></div>
-                {curriculumSnapshot.topics.map((topic, topicIndex) => <div key={topic.id ?? `topic-${topicIndex}`} className="px-4 py-3"><h3 className="text-sm font-semibold">{topic.title}</h3>{topic.description && <p className="mt-1 text-sm leading-5 text-hub-muted">{topic.description}</p>}{topic.objectives?.length > 0 && <ul className="mt-2 space-y-1">{topic.objectives.map((objective, objectiveIndex) => <li key={objective.id ?? `objective-${objectiveIndex}`} className="text-xs text-hub-muted">Objective: {typeof objective === 'string' ? objective : objective.text}</li>)}</ul>}<ul className="mt-2 space-y-1">{(topic.lessons ?? []).map((lesson, lessonIndex) => { const materials = typeof lesson === 'string' ? [] : lesson.materials ?? []; return <li key={lesson.id ?? `lesson-${lessonIndex}`} className="text-xs">{typeof lesson === 'string' ? lesson : lesson.title}{materials.length > 0 && <span className="ml-2 text-hub-muted">{materials.length} learning link{materials.length === 1 ? '' : 's'}</span>}</li> })}</ul></div>)}
-              </div>
-            ) : <p className="mt-3 border-y border-hub-line bg-white px-4 py-5 text-sm text-hub-muted">No curriculum snapshot is attached to this cohort.</p>}
+          <section className="border-y border-hub-line bg-white px-4 py-4">
+            <div className="flex flex-wrap items-center justify-between gap-3"><h2 className="text-sm font-semibold">Sessions</h2><button type="button" onClick={onSessions} className="inline-flex min-h-10 items-center gap-2 bg-hub-purple px-3 text-sm font-semibold text-white hover:bg-hub-purple-dark"><Plus size={16} aria-hidden="true" />Create or view sessions</button></div>
           </section>
 
           <section>

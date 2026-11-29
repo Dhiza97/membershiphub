@@ -1,5 +1,5 @@
 const emptySnapshot = () => ({
-  currentUser: null, branches: [], users: [], curricula: [], curriculumVersions: [],
+  currentUser: null, branches: [], users: [], curricula: [], curriculumVersions: [], assignments: [],
   cohorts: [], sessions: [], attendance: [], questions: [], assessments: [], attempts: [],
   graduationRequirements: [], graduationSnapshots: [], graduationReports: [], attendanceReports: [], certificates: [],
 })
@@ -58,34 +58,32 @@ async function snapshot() {
   const user = normalizeUser(profile)
   const data = { ...emptySnapshot(), currentUser: user, users: [user], branches: profile.branch ? [profile.branch] : [] }
   if (user.application_role === 'STUDENT') {
-    const [assessments, certificates] = await Promise.all([request('student/assessments/'), request('student/certificates/')])
+    const [assessments, certificates, assignments, sessions] = await Promise.all([
+      request('student/assessments/'), request('student/certificates/'), request('student/assignments/'), request('student/sessions/'),
+    ])
     data.assessments = assessments.map((assessment) => ({ ...assessment, questions: [], status: 'PUBLISHED' }))
     data.attempts = assessments.flatMap((assessment) => assessment.attempt_details.map((attempt) => normalizeAttempt(attempt, user.id)))
     data.certificates = certificates
+    data.assignments = assignments
+    data.sessions = sessions
     return (lastSnapshot = data)
   }
   const isManager = ['SUPER_ADMIN', 'BRANCH_ADMIN'].includes(user.application_role)
-  const [cohorts, assessments, users, branches, curricula] = await Promise.all([
+  const [cohorts, assessments, users, branches] = await Promise.all([
     request('cohorts/'), request('assessments/'), request('accounts/users/'),
     isManager ? request('branches/') : Promise.resolve(data.branches),
-    isManager ? request('curricula/') : Promise.resolve([]),
   ])
   data.branches = branches
   data.users = users.map(normalizeUser)
-  data.curricula = curricula
   data.cohorts = cohorts.map((cohort) => ({ ...cohort, students: cohort.students.map((student) => student.id) }))
   for (const cohort of cohorts) {
     for (const student of cohort.students) {
       if (!data.users.some((item) => item.id === student.id)) data.users.push({ ...student, branch: cohort.branch, application_role: 'STUDENT', is_active: true })
     }
   }
-  data.curriculumVersions = (await Promise.all(curricula.map(async (curriculum) => {
-    const versions = await request(`curricula/${curriculum.id}/versions/`)
-    return Promise.all(versions.map(async (version) => ({ ...await request(`curricula/${curriculum.id}/versions/${version.id}/`), curriculum: curriculum.id })))
-  }))).flat()
-  data.assessments = assessments.map((assessment) => ({ ...assessment, questions: assessment.question_details.map((question) => ({ ...question, id: question.question, assessment_question_id: question.id })) }))
+  data.assessments = assessments.filter((assessment) => assessment.cohort).map((assessment) => ({ ...assessment, questions: assessment.question_details.map((question) => ({ ...question, id: question.question, assessment_question_id: question.id })) }))
   data.questions = (await Promise.all(branches.map((branch) => request(`question-bank/questions/?branch=${branch.id}`)))).flat()
-  data.attempts = (await Promise.all(assessments.map(async (assessment) => (await request(`assessments/${assessment.id}/attempts/`)).map((attempt) => {
+  data.attempts = (await Promise.all(data.assessments.map(async (assessment) => (await request(`assessments/${assessment.id}/attempts/`)).map((attempt) => {
     const mapped = normalizeAttempt(attempt)
     mapped.answers = Object.fromEntries((attempt.answers ?? []).map((answer) => [assessment.question_details.find((question) => question.id === answer.assessment_question)?.question, answer.selected_option_ids]))
     return mapped
@@ -138,13 +136,9 @@ export const api = {
     else delete body.is_active
     return change(input.id ? `accounts/users/${input.id}/` : 'accounts/users/', input.id ? 'PATCH' : 'POST', body)
   },
-  saveCurriculum(input) { return change(input.id ? `curricula/${input.id}/` : 'curricula/', input.id ? 'PATCH' : 'POST', input) },
-  createCurriculumVersion(id, changeNote) { return change(`curricula/${id}/versions/`, 'POST', { change_note: changeNote }) },
-  saveCurriculumVersion(id, version, input) { return change(`curricula/${id}/versions/${version}/`, 'PATCH', input) },
-  publishCurriculumVersion(id, version) { return change(`curricula/${id}/versions/${version}/publish/`, 'POST', {}) },
   async saveCohort(input) {
     const previous = lastSnapshot.cohorts.find((cohort) => cohort.id === input.id)
-    const body = Object.fromEntries(['branch', 'name', 'description', 'start_date', 'end_date', 'instructor', 'curriculum_version'].filter((key) => key in input).map((key) => [key, input[key] === '' ? null : input[key]]))
+    const body = Object.fromEntries(['branch', 'name', 'description', 'start_date', 'end_date', 'instructor'].filter((key) => key in input).map((key) => [key, input[key] === '' ? null : input[key]]))
     const created = await request(input.id ? `cohorts/${input.id}/` : 'cohorts/', { method: input.id ? 'PATCH' : 'POST', body: { ...body, ...(!input.id ? { status: 'DRAFT' } : {}) } })
     const id = created.id
     const existing = previous?.students ?? []
@@ -165,6 +159,8 @@ export const api = {
     if (!body.status) delete body.status
     return change(`cohorts/${input.cohort}/sessions/${input.id ? `${input.id}/` : ''}`, input.id ? 'PATCH' : 'POST', body)
   },
+  createSessionAssignment(cohort, session, input) { return change(`cohorts/${cohort}/sessions/${session}/assignments/`, 'POST', input) },
+  updateSessionAssignment(cohort, session, assignment, input) { return change(`cohorts/${cohort}/sessions/${session}/assignments/${assignment}/`, 'PATCH', input) },
   setAttendance(session, student, input) {
     const cohort = lastSnapshot.sessions.find((item) => item.id === session)?.cohort
     const existing = lastSnapshot.attendance.some((item) => item.session === session && item.student === student)

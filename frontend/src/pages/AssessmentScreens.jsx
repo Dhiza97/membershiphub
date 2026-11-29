@@ -7,6 +7,7 @@ const primaryClass =
   "inline-flex min-h-10 items-center justify-center gap-2 bg-hub-purple px-4 text-sm font-semibold text-white hover:bg-hub-purple-dark disabled:opacity-50";
 const secondaryClass =
   "inline-flex min-h-10 items-center justify-center gap-2 border border-hub-line bg-white px-4 text-sm font-semibold hover:bg-[#f5f3f6] disabled:opacity-50";
+const assessmentTypeLabels = { QUIZ: "Quiz", EXAM: "Examination", THEORY: "Theory" };
 
 function Field({ label, children }) {
   return (
@@ -28,12 +29,19 @@ function ErrorMessage({ message }) {
   ) : null;
 }
 
-export function AssessmentManager({ snapshot, user, busy, onAction }) {
-  const [tab, setTab] = useState("assessments");
+export function AssessmentManager({ snapshot, user, busy, onAction, initialAssessment = null }) {
+  const tabKey = `membershiphub-assessment-tab-${user.id}`;
+  const [tab, setTab] = useState(() => {
+    try { return window.sessionStorage.getItem(tabKey) === "questions" ? "questions" : "assessments"; }
+    catch { return "assessments"; }
+  });
   const [editingQuestion, setEditingQuestion] = useState(null);
-  const [editingAssessment, setEditingAssessment] = useState(null);
+  const [editingAssessment, setEditingAssessment] = useState(initialAssessment);
   const [reviewId, setReviewId] = useState(null);
   const [error, setError] = useState("");
+  useEffect(() => {
+    try { window.sessionStorage.setItem(tabKey, tab); } catch { return; }
+  }, [tab, tabKey]);
   const cohorts = snapshot.cohorts.filter(
     (cohort) =>
       user.application_role === "SUPER_ADMIN" ||
@@ -89,8 +97,7 @@ export function AssessmentManager({ snapshot, user, busy, onAction }) {
         assessment={editingAssessment}
         cohorts={cohorts}
         questions={questions}
-        curricula={snapshot.curricula}
-        versions={snapshot.curriculumVersions}
+        sessions={snapshot.sessions}
         user={user}
         busy={busy}
         error={error}
@@ -211,7 +218,7 @@ export function AssessmentManager({ snapshot, user, busy, onAction }) {
         <div>
           <h1 className="text-2xl font-semibold">Assessments</h1>
           <p className="mt-1 text-sm text-hub-muted">
-            Question bank, quizzes and examinations
+            Question bank, quizzes, examinations and theory assessments
           </p>
         </div>
         <button
@@ -289,11 +296,9 @@ export function AssessmentManager({ snapshot, user, busy, onAction }) {
                   <p className="text-sm font-semibold">{assessment.title}</p>
                   <p className="mt-1 text-xs text-hub-muted">
                     {cohorts.find((cohort) => cohort.id === assessment.cohort)
-                      ?.name ?? "Curriculum topic"}{" "}
+                      ?.name ?? "Cohort unavailable"}{" "}
                     ·{" "}
-                    {assessment.assessment_type === "EXAM"
-                      ? "Examination"
-                      : "Quiz"}{" "}
+                    {assessmentTypeLabels[assessment.assessment_type] ?? "Assessment"}{" "}
                     · {assessment.status === "DRAFT" ? "Draft" : "Published"} ·{" "}
                     {assessment.questions.length} questions
                   </p>
@@ -536,9 +541,7 @@ function AssessmentEditor({
   assessment,
   cohorts,
   questions,
-  curricula,
-  versions,
-  user,
+  sessions,
   busy,
   error,
   onCancel,
@@ -557,28 +560,7 @@ function AssessmentEditor({
     questions: [],
     ...assessment,
   });
-  const [association, setAssociation] = useState(
-    assessment.curriculum_topic ? "topic" : "cohort",
-  );
-  const topics = versions.flatMap((version) => {
-    const curriculum = curricula.find((item) => item.id === version.curriculum);
-    if (
-      !curriculum ||
-      (user.application_role !== "SUPER_ADMIN" &&
-        curriculum.branch !== user.branch) ||
-      version.status !== "PUBLISHED"
-    )
-      return [];
-    return version.topics.map((topic) => ({
-      ...topic,
-      branch: curriculum.branch,
-      label: `${curriculum.name} v${version.version_number} / ${topic.title}`,
-    }));
-  });
-  const branch = association === "topic"
-    ? topics.find((topic) => String(topic.id) === String(form.curriculum_topic))
-        ?.branch
-    : cohorts.find((cohort) => cohort.id === Number(form.cohort))?.branch;
+  const branch = cohorts.find((cohort) => cohort.id === Number(form.cohort))?.branch;
   const available = questions.filter((question) => question.branch === branch);
   function updateQuestion(id, values) {
     setForm((current) => ({
@@ -630,22 +612,7 @@ function AssessmentEditor({
           />
         </Field>
         <div className="grid gap-4 sm:grid-cols-2">
-          {user.application_role !== "INSTRUCTOR" && (
-            <Field label="Assign to">
-              <select
-                className={inputClass}
-                value={association}
-                onChange={(event) => {
-                  setAssociation(event.target.value);
-                  setForm({ ...form, cohort: "", curriculum_topic: null, questions: [] });
-                }}
-              >
-                <option value="cohort">Cohort</option>
-                <option value="topic">Curriculum topic</option>
-              </select>
-            </Field>
-          )}
-          {association === "cohort" ? <Field label="Cohort">
+          <Field label="Cohort">
             <select
               required
               className={inputClass}
@@ -654,6 +621,7 @@ function AssessmentEditor({
                 setForm({
                   ...form,
                   cohort: Number(event.target.value),
+                  session: null,
                   curriculum_topic: null,
                   questions: [],
                 })
@@ -666,17 +634,18 @@ function AssessmentEditor({
                 </option>
               ))}
             </select>
-          </Field> : <Field label="Curriculum topic">
+          </Field>
+          <Field label="Session">
             <select
               required
               className={inputClass}
-              value={form.curriculum_topic ?? ""}
-              onChange={(event) => setForm({ ...form, cohort: null, curriculum_topic: event.target.value, questions: [] })}
+              value={form.session ?? ""}
+              onChange={(event) => setForm({ ...form, session: Number(event.target.value) || null })}
             >
-              <option value="">Choose a curriculum topic</option>
-              {topics.map((topic) => <option key={topic.id} value={topic.id}>{topic.label}</option>)}
+              <option value="">Choose a session</option>
+              {sessions.filter((session) => session.cohort === Number(form.cohort)).map((session) => <option key={session.id} value={session.id}>{session.title}</option>)}
             </select>
-          </Field>}
+          </Field>
           <Field label="Type">
             <select
               className={inputClass}
@@ -687,6 +656,7 @@ function AssessmentEditor({
             >
               <option value="QUIZ">Quiz</option>
               <option value="EXAM">Examination</option>
+              <option value="THEORY">Theory</option>
             </select>
           </Field>
           <Field label="Timing">
@@ -1012,7 +982,7 @@ export function StudentAssessments({
       <div>
         <h1 className="text-2xl font-semibold">My assessments</h1>
         <p className="mt-1 text-sm text-hub-muted">
-          Quizzes and examinations for your cohorts
+          Quizzes, examinations and theory assessments for your cohorts
         </p>
       </div>
       <ErrorMessage message={error} />
@@ -1038,7 +1008,7 @@ export function StudentAssessments({
                 <div>
                   <p className="text-sm font-semibold">{item.title}</p>
                   <p className="mt-1 text-xs text-hub-muted">
-                    {item.assessment_type === "EXAM" ? "Examination" : "Quiz"} ·{" "}
+                    {assessmentTypeLabels[item.assessment_type] ?? "Assessment"} ·{" "}
                     {item.question_count} questions · {attempts.length} of{" "}
                     {item.attempt_limit} attempts used
                   </p>

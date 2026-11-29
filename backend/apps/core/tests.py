@@ -1,6 +1,7 @@
-from datetime import date, time, timedelta
+from datetime import date, datetime, time, timedelta
 from decimal import Decimal
 from typing import cast
+from unittest.mock import patch
 
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.core.files.uploadedfile import SimpleUploadedFile
@@ -226,6 +227,19 @@ class AssessmentAPITests(APITestCase):
         response = self.client.get(f"/api/student/attempts/{attempt['id']}/")
         self.assertEqual(response.json()["score"], "0.00")
         self.assertEqual(Assessment.objects.get(pk=assessment_id).status, Assessment.Status.PUBLISHED)
+
+    def test_theory_assessment_type_is_supported(self):
+        self.client.force_login(self.instructor)
+
+        response = self.client.post("/api/assessments/", {
+            "title": "Written reflection",
+            "cohort": self.cohort.pk,
+            "assessment_type": "THEORY",
+            "duration_seconds": 600,
+        }, format="json")
+
+        self.assertEqual(response.status_code, 201, response.json())
+        self.assertEqual(response.json()["assessment_type"], "THEORY")
 
 
 class CertificateAPITests(APITestCase):
@@ -889,6 +903,163 @@ class CurriculumAPITests(APITestCase):
         self.assertEqual(publish_response.status_code, 200)
         return Curriculum.objects.get(pk=curriculum_id), CurriculumVersion.objects.get(pk=version_id)
 
+    def create_ready_cohort(self, curriculum_version=None, curriculum=None):
+        cohort_response = self.client.post(
+            "/api/cohorts/",
+            {
+                "name": "Foundations Cohort",
+                "description": "A cohort for curriculum visibility tests.",
+                "start_date": "2026-07-01",
+                "end_date": "2026-08-31",
+                "instructor": self.instructor.pk,
+                **({"curriculum_version": curriculum_version.pk} if curriculum_version else {}),
+                **({"curriculum": curriculum.pk} if curriculum else {}),
+            },
+            format="json",
+        )
+        cohort_id = cohort_response.json()["id"]
+        enrollment_response = self.client.post(
+            f"/api/cohorts/{cohort_id}/enrollments/",
+            {"student": self.student.pk},
+            format="json",
+        )
+        ready_response = self.client.patch(
+            f"/api/cohorts/{cohort_id}/",
+            {"status": Cohort.Status.READY},
+            format="json",
+        )
+        self.assertEqual(cohort_response.status_code, 201)
+        self.assertEqual(enrollment_response.status_code, 201)
+        self.assertEqual(ready_response.status_code, 200)
+        return cohort_id
+
+    def test_branch_admin_can_assign_curriculum_after_cohort_is_ready(self):
+        self.client.force_login(self.branch_admin)
+        cohort_id = self.create_ready_cohort()
+        curriculum_response = self.client.post(
+            "/api/curricula/",
+            {"name": "New Foundations", "description": "Staff-only teaching guidance."},
+            format="json",
+        )
+
+        response = self.client.patch(
+            f"/api/cohorts/{cohort_id}/",
+            {"curriculum": curriculum_response.json()["id"]},
+            format="json",
+        )
+
+        self.assertEqual(curriculum_response.status_code, 201)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["curriculum_title"], "New Foundations")
+
+    def test_instructor_can_create_assessment_for_assigned_curriculum_topic(self):
+        curriculum, published = self.create_published_curriculum()
+        self.create_ready_cohort(published, curriculum)
+        topic = published.topics.get()
+        self.client.force_login(self.instructor)
+
+        curricula_response = self.client.get("/api/curricula/")
+        assessment_response = self.client.post(
+            "/api/assessments/",
+            {
+                "curriculum_topic": topic.pk,
+                "title": "Topic assessment",
+                "duration_seconds": 600,
+            },
+            format="json",
+        )
+        assessments_response = self.client.get("/api/assessments/")
+
+        self.assertEqual(curricula_response.status_code, 200)
+        self.assertEqual([item["id"] for item in curricula_response.json()], [curriculum.pk])
+        self.assertEqual(assessment_response.status_code, 201)
+        self.assertEqual(assessments_response.status_code, 200)
+        self.assertEqual([item["id"] for item in assessments_response.json()], [assessment_response.json()["id"]])
+
+    def test_student_sees_only_activated_topics_and_assignments(self):
+        curriculum, published = self.create_published_curriculum()
+        cohort_id = self.create_ready_cohort(published, curriculum)
+        topic = published.topics.get()
+        assignment_response = self.client.post(
+            f"/api/curricula/{curriculum.pk}/assignments/",
+            {"title": "Reflection", "instructions": "Write a short reflection."},
+            format="json",
+        )
+        self.assertEqual(assignment_response.status_code, 201)
+        bank = QuestionBank.objects.create(branch=self.central)
+        question = Question.objects.create(bank=bank, prompt="What is the church?")
+        assessment = Assessment.objects.create(
+            branch=self.central,
+            curriculum_topic=topic,
+            title="Topic quiz",
+            duration_seconds=600,
+        )
+        AssessmentQuestion.objects.create(assessment=assessment, question=question)
+        assessment.status = Assessment.Status.PUBLISHED
+        assessment.save()
+
+        self.client.force_login(self.student)
+        initial_response = self.client.get("/api/student/curricula/")
+        inactive_assessments_response = self.client.get("/api/student/assessments/")
+        self.assertEqual(initial_response.status_code, 200)
+        self.assertEqual(initial_response.json()[0]["topics"], [])
+        self.assertEqual(initial_response.json()[0]["assignments"], [])
+        self.assertEqual(inactive_assessments_response.status_code, 200)
+        self.assertEqual(inactive_assessments_response.json(), [])
+
+        self.client.force_login(self.branch_admin)
+        topic_response = self.client.patch(
+            f"/api/curricula/{curriculum.pk}/topics/{topic.pk}/",
+            {"is_active": True},
+            format="json",
+        )
+        assignment_id = assignment_response.json()["id"]
+        activate_assignment_response = self.client.patch(
+            f"/api/curricula/{curriculum.pk}/assignments/{assignment_id}/",
+            {"is_active": True},
+            format="json",
+        )
+
+        self.client.force_login(self.student)
+        active_response = self.client.get("/api/student/curricula/")
+        active_assessments_response = self.client.get("/api/student/assessments/")
+
+        self.assertEqual(topic_response.status_code, 200)
+        self.assertEqual(activate_assignment_response.status_code, 200)
+        self.assertEqual(active_response.status_code, 200)
+        self.assertEqual(active_response.json()[0]["title"], curriculum.name)
+        self.assertEqual(active_response.json()[0]["topics"][0]["title"], "The Church")
+        self.assertNotIn("notes", active_response.json()[0]["topics"][0])
+        self.assertEqual(active_response.json()[0]["assignments"][0]["title"], "Reflection")
+        self.assertEqual(active_response.json()[0]["assignments"][0]["instructions"], "Write a short reflection.")
+        self.assertEqual(active_assessments_response.status_code, 200)
+        self.assertEqual(active_assessments_response.json(), [])
+
+    def test_instructor_sees_curriculum_note_in_assigned_cohort_snapshot(self):
+        curriculum, published = self.create_published_curriculum()
+        cohort_id = self.create_ready_cohort(published)
+
+        self.client.force_login(self.instructor)
+        response = self.client.get(f"/api/cohorts/{cohort_id}/")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["curriculum_snapshot"]["curriculum_note"], curriculum.description)
+
+    def test_student_curricula_response_contains_titles_only(self):
+        curriculum, published = self.create_published_curriculum()
+        cohort_id = self.create_ready_cohort(published)
+
+        self.client.force_login(self.student)
+        response = self.client.get("/api/student/curricula/")
+        cohort_response = self.client.get(f"/api/cohorts/{cohort_id}/")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()[0]["title"], curriculum.name)
+        self.assertEqual(response.json()[0]["topics"], [])
+        self.assertEqual(response.json()[0]["assignments"], [])
+        self.assertNotIn("curriculum_note", response.json()[0])
+        self.assertEqual(cohort_response.status_code, 403)
+
     def test_branch_admin_creates_curriculum_and_initial_draft(self):
         self.client.force_login(self.branch_admin)
 
@@ -1117,6 +1288,102 @@ class SessionAttendanceAPITests(APITestCase):
         response = self.client.get(f"/api/cohorts/{self.other_cohort.pk}/sessions/")
 
         self.assertEqual(response.status_code, 404)
+
+    def test_student_upcoming_sessions_are_scoped_and_exclude_private_notes(self):
+        today = timezone.localdate()
+        now = timezone.make_aware(datetime.combine(today, time(12)))
+        upcoming = self.create_session(title="Later today", teaching_note="Private note")
+        tomorrow = self.create_session(title="Tomorrow", date=today + timedelta(days=1))
+        self.create_session(title="Already ended", start_time=time(8), end_time=time(9))
+        self.create_session(title="Cancelled", status=Session.Status.CANCELLED)
+        self.create_session(title="Other cohort", cohort=self.other_cohort)
+        self.client.force_login(self.student)
+
+        with patch("apps.core.views.timezone.now", return_value=now):
+            response = self.client.get("/api/student/sessions/")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual([item["id"] for item in response.json()], [upcoming.pk, tomorrow.pk])
+        self.assertEqual(response.json()[0]["cohort_name"], self.cohort.name)
+        self.assertEqual(response.json()[0]["timezone"], self.branch.timezone)
+        self.assertNotIn("teaching_note", response.json()[0])
+
+        self.client.force_login(self.other_student)
+        with patch("apps.core.views.timezone.now", return_value=now):
+            self.assertEqual(self.client.get("/api/student/sessions/").json(), [])
+        self.client.force_login(self.instructor)
+        self.assertEqual(self.client.get("/api/student/sessions/").status_code, 403)
+
+    def test_student_upcoming_sessions_use_branch_timezone(self):
+        self.branch.timezone = "America/Los_Angeles"
+        self.branch.save()
+        self.cohort.start_date = date(2026, 1, 1)
+        self.cohort.end_date = date(2026, 1, 2)
+        self.cohort.save()
+        local_session = self.create_session(
+            date=date(2026, 1, 1), start_time=time(17), end_time=time(18),
+        )
+        self.create_session(date=date(2026, 1, 1), start_time=time(14), end_time=time(15))
+        now = timezone.make_aware(datetime(2026, 1, 2, 0, 30))
+        self.client.force_login(self.student)
+
+        with patch("apps.core.views.timezone.now", return_value=now):
+            response = self.client.get("/api/student/sessions/")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual([item["id"] for item in response.json()], [local_session.pk])
+        self.assertEqual(response.json()[0]["timezone"], "America/Los_Angeles")
+
+    def test_session_assignment_visibility_and_private_teaching_note(self):
+        session = self.create_session(teaching_note="Private facilitator guidance")
+        path = f"/api/cohorts/{self.cohort.pk}/sessions/{session.pk}/assignments/"
+        self.client.force_login(self.branch_admin)
+        created = self.client.post(path, {"title": "Reflection", "instructions": "Write a response"}, format="json")
+        self.assertEqual(created.status_code, 201)
+
+        self.client.force_login(self.student)
+        self.assertEqual(self.client.get("/api/student/assignments/").json(), [])
+        self.assertEqual(self.client.get(f"/api/cohorts/{self.cohort.pk}/sessions/").status_code, 403)
+
+        self.client.force_login(self.instructor)
+        activated = self.client.patch(f"{path}{created.json()['id']}/", {"is_active": True}, format="json")
+        self.assertEqual(activated.status_code, 200)
+        self.client.force_login(self.student)
+        assignments = self.client.get("/api/student/assignments/").json()
+        self.assertEqual([assignment["title"] for assignment in assignments], ["Reflection"])
+        self.assertNotIn("teaching_note", assignments[0])
+        self.client.force_login(self.other_student)
+        self.assertEqual(self.client.get("/api/student/assignments/").json(), [])
+        self.client.force_login(self.other_instructor)
+        self.assertEqual(self.client.patch(f"{path}{created.json()['id']}/", {"is_active": False}, format="json").status_code, 404)
+
+    def test_assessment_session_must_belong_to_cohort(self):
+        other_session = self.create_session(cohort=self.other_cohort)
+        self.client.force_login(self.branch_admin)
+        response = self.client.post("/api/assessments/", {
+            "title": "Wrong session", "cohort": self.cohort.pk,
+            "session": other_session.pk, "duration_seconds": 600,
+        }, format="json")
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("session", response.json())
+
+    def test_session_assessment_copy_keeps_session(self):
+        session = self.create_session()
+        bank = QuestionBank.objects.create(branch=self.branch)
+        question = Question.objects.create(bank=bank, prompt="Session question")
+        assessment = Assessment.objects.create(
+            branch=self.branch, cohort=self.cohort, session=session,
+            title="Session quiz", duration_seconds=600,
+        )
+        AssessmentQuestion.objects.create(assessment=assessment, question=question)
+        assessment.status = Assessment.Status.PUBLISHED
+        assessment.save()
+        self.client.force_login(self.branch_admin)
+
+        response = self.client.post(f"/api/assessments/{assessment.pk}/new-version/")
+
+        self.assertEqual(response.status_code, 201)
+        self.assertEqual(response.json()["session"], session.pk)
 
     def test_admin_can_manage_sessions_within_its_branch(self):
         self.client.force_login(self.branch_admin)

@@ -1,6 +1,6 @@
 # MembershipHub
 
-MembershipHub is a multi-branch church membership-class management platform. It provides tools to manage branches, cohorts, students, instructors, curriculum, sessions, attendance, assessments, graduation results, and certificates.
+MembershipHub is a multi-branch church membership-class management platform. It provides tools to manage branches, cohorts, students, instructors, sessions, teaching notes, attendance, assessments, assignments, graduation results, and certificates.
 
 The project is split into a React/Vite frontend and a Django REST Framework backend, backed by PostgreSQL.
 
@@ -72,6 +72,8 @@ npm run lint
 Vite proxies `/api/` requests to `http://127.0.0.1:8000`. Set `VITE_API_PROXY_TARGET` if Django is listening at a different address. The frontend uses session cookies and CSRF protection. For production, serve the frontend and Django API under the same origin, routing `/api/` to Django.
 
 Sign in on the frontend using a Django account or a MembershipHub application account.
+
+Branch administrators can create cohorts, enroll students, and add sessions. Each session can contain a staff-only teaching note, assessments, assignments, and attendance records. Students can see published assessments and activated assignments for their enrolled cohorts.
 
 ## Current limitations
 

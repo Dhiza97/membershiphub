@@ -42,7 +42,7 @@ export function AppShell({
 	return (
 		<div className="min-h-screen bg-[#f5f3f6] text-hub-ink">
 			<div className="lg:grid lg:min-h-screen lg:grid-cols-[236px_minmax(0,1fr)]">
-				<aside className="hidden border-r border-[#ded9e0] bg-white lg:flex lg:flex-col">
+				<aside className="hidden border-r border-[#ded9e0] bg-white lg:sticky lg:top-0 lg:flex lg:h-screen lg:flex-col lg:self-start lg:overflow-y-auto">
 					<div className="flex h-[76px] items-center gap-3 border-b border-hub-line px-5">
 						<BrandMark />
 						<span className="text-[15px] font-bold tracking-tight">MembershipHub</span>

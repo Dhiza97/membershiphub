@@ -2,6 +2,7 @@ from decimal import Decimal
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from django.db import transaction
+from django.db.models import Q
 from django.urls import reverse
 from rest_framework import serializers
 
@@ -10,6 +11,7 @@ from apps.accounts.models import User
 from .models import (
     Branch,
     Cohort,
+    CurriculumAssignment,
     Curriculum,
     CurriculumLesson,
     CurriculumObjective,
@@ -19,6 +21,7 @@ from .models import (
     GraduationRequirements,
     LearningMaterial,
     Session,
+    SessionAssignment,
     Attendance,
     Assessment,
     AssessmentAnswer,
@@ -136,6 +139,19 @@ class CurriculumSerializer(serializers.ModelSerializer):
         return curriculum
 
 
+class CurriculumAssignmentSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = CurriculumAssignment
+        fields = ("id", "title", "instructions", "due_date", "is_active", "created_at", "updated_at")
+        read_only_fields = ("id", "is_active", "created_at", "updated_at")
+
+    def validate_title(self, value):
+        title = value.strip()
+        if not title:
+            raise serializers.ValidationError("Assignment title cannot be blank.")
+        return title
+
+
 class CurriculumMaterialInputSerializer(serializers.Serializer):
     title = serializers.CharField(max_length=180)
     url = serializers.URLField(max_length=500)
@@ -192,7 +208,8 @@ class CurriculumTopicSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = CurriculumTopic
-        fields = ("id", "title", "description", "notes", "position", "objectives", "lessons")
+        fields = ("id", "title", "description", "notes", "position", "is_active", "objectives", "lessons")
+        read_only_fields = ("id", "is_active")
 
 
 class CurriculumVersionSummarySerializer(serializers.ModelSerializer):
@@ -260,9 +277,16 @@ class CohortSerializer(serializers.ModelSerializer):
         required=False,
         allow_null=True,
     )
+    curriculum = serializers.PrimaryKeyRelatedField(
+        queryset=Curriculum.objects.all(),
+        required=False,
+        allow_null=True,
+    )
     branch_name = serializers.CharField(source="branch.name", read_only=True)
     instructor_name = serializers.SerializerMethodField()
     curriculum_name = serializers.SerializerMethodField()
+    curriculum_title = serializers.SerializerMethodField()
+    curriculum_note = serializers.SerializerMethodField()
     curriculum_snapshot = serializers.JSONField(read_only=True)
     curriculum_snapshot_at = serializers.DateTimeField(read_only=True)
     students = serializers.SerializerMethodField()
@@ -281,8 +305,11 @@ class CohortSerializer(serializers.ModelSerializer):
             "status",
             "instructor",
             "instructor_name",
+            "curriculum",
             "curriculum_version",
             "curriculum_name",
+            "curriculum_title",
+            "curriculum_note",
             "curriculum_snapshot",
             "curriculum_snapshot_at",
             "students",
@@ -295,6 +322,8 @@ class CohortSerializer(serializers.ModelSerializer):
             "branch_name",
             "instructor_name",
             "curriculum_name",
+            "curriculum_title",
+            "curriculum_note",
             "curriculum_snapshot",
             "curriculum_snapshot_at",
             "students",
@@ -313,6 +342,16 @@ class CohortSerializer(serializers.ModelSerializer):
         if version is None:
             return None
         return f"{version.curriculum.name} v{version.version_number}"
+
+    def get_curriculum_title(self, obj):
+        curriculum = obj.curriculum or (obj.curriculum_version.curriculum if obj.curriculum_version else None)
+        return curriculum.name if curriculum else None
+
+    def get_curriculum_note(self, obj):
+        curriculum = obj.curriculum or (obj.curriculum_version.curriculum if obj.curriculum_version else None)
+        if curriculum:
+            return curriculum.description
+        return (obj.curriculum_snapshot or {}).get("curriculum_note", "")
 
     def get_students(self, obj):
         return [
@@ -386,6 +425,7 @@ class CohortSerializer(serializers.ModelSerializer):
             "curriculum_version",
             self.instance.curriculum_version if self.instance else None,
         )
+        curriculum = attrs.get("curriculum", self.instance.curriculum if self.instance else None)
         if curriculum_version is not None:
             if curriculum_version.curriculum.branch_id != branch.pk:
                 raise serializers.ValidationError({"curriculum_version": "Choose a curriculum from this branch."})
@@ -399,15 +439,26 @@ class CohortSerializer(serializers.ModelSerializer):
                 raise serializers.ValidationError({
                     "curriculum_version": "A cohort's curriculum cannot change after its snapshot is created."
                 })
-        elif attrs.get("status", self.instance.status if self.instance else Cohort.Status.DRAFT) == Cohort.Status.READY:
-            legacy_ready = (
+            if curriculum is None:
+                curriculum = curriculum_version.curriculum
+                attrs["curriculum"] = curriculum
+            elif curriculum.pk != curriculum_version.curriculum_id:
+                raise serializers.ValidationError({"curriculum": "Choose the same curriculum as the assigned version."})
+        elif self.instance and self.instance.curriculum_version and curriculum is None:
+            curriculum = self.instance.curriculum_version.curriculum
+        if curriculum is not None:
+            if curriculum.branch_id != branch.pk:
+                raise serializers.ValidationError({"curriculum": "Choose a curriculum from this branch."})
+            current_curriculum = self.instance.curriculum if self.instance else None
+            if self.instance and current_curriculum is None and self.instance.curriculum_version:
+                current_curriculum = self.instance.curriculum_version.curriculum
+            if (
                 self.instance is not None
-                and self.instance.status == Cohort.Status.READY
-                and self.instance.curriculum_version_id is None
-                and "status" not in attrs
-            )
-            if not legacy_ready:
-                raise serializers.ValidationError({"curriculum_version": "Select a published curriculum before marking the cohort Ready."})
+                and self.instance.curriculum_snapshot is not None
+                and current_curriculum is not None
+                and curriculum.pk != current_curriculum.pk
+            ):
+                raise serializers.ValidationError({"curriculum": "A cohort's curriculum cannot change after its snapshot is created."})
 
         name = attrs.get("name", self.instance.name if self.instance else "")
         description = attrs.get("description", self.instance.description if self.instance else "")
@@ -505,8 +556,16 @@ class EnrollmentCreateSerializer(serializers.ModelSerializer):
         )
 
 
+class SessionAssignmentSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = SessionAssignment
+        fields = ("id", "title", "instructions", "due_date", "is_active", "created_at", "updated_at")
+        read_only_fields = ("id", "created_at", "updated_at")
+
+
 class SessionSerializer(serializers.ModelSerializer):
     timezone = serializers.CharField(source="cohort.branch.timezone", read_only=True)
+    assignments = SessionAssignmentSerializer(many=True, read_only=True)
 
     class Meta:
         model = Session
@@ -515,6 +574,8 @@ class SessionSerializer(serializers.ModelSerializer):
             "cohort",
             "title",
             "description",
+            "teaching_note",
+            "assignments",
             "date",
             "start_time",
             "end_time",
@@ -745,6 +806,7 @@ class AssessmentSerializer(serializers.ModelSerializer):
             "branch",
             "cohort",
             "cohort_name",
+            "session",
             "curriculum_topic",
             "curriculum_topic_title",
             "title",
@@ -784,18 +846,26 @@ class AssessmentSerializer(serializers.ModelSerializer):
         actor = self.context["request"].user
         cohort = attrs.get("cohort", self.instance.cohort if self.instance else None)
         topic = attrs.get("curriculum_topic", self.instance.curriculum_topic if self.instance else None)
+        session = attrs.get("session", self.instance.session if self.instance else None)
         branch = cohort.branch if cohort else topic.version.curriculum.branch if topic else None
         if (cohort is None) == (topic is None):
             raise serializers.ValidationError({"cohort": "Choose exactly one cohort or curriculum topic."})
         if branch is None:
             raise serializers.ValidationError({"cohort": "Assessment needs a valid cohort or curriculum topic."})
+        if session is not None and (cohort is None or session.cohort_id != cohort.pk):
+            raise serializers.ValidationError({"session": "The session must belong to the selected cohort."})
         if actor.is_branch_admin() and actor.branch_id != branch.pk:
             raise serializers.ValidationError("Branch Admins can only manage assessments in their branch.")
         if actor.application_role == User.ApplicationRole.INSTRUCTOR:
             if actor.branch_id != branch.pk:
                 raise serializers.ValidationError("Instructors can only manage assessments in their branch.")
-            if cohort is None or cohort.instructor_id != actor.pk:
+            if cohort is not None and cohort.instructor_id != actor.pk:
                 raise serializers.ValidationError("Instructors can only manage assessments in their assigned cohorts.")
+            if topic is not None and not Cohort.objects.filter(instructor_id=actor.pk).filter(
+                Q(curriculum_id=topic.version.curriculum_id)
+                | Q(curriculum_version__curriculum_id=topic.version.curriculum_id)
+            ).exists():
+                raise serializers.ValidationError("Instructors can only manage assessments in curricula assigned to their cohorts.")
         if self.instance and self.instance.status != Assessment.Status.DRAFT:
             raise serializers.ValidationError("Published assessments are immutable.")
 

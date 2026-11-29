@@ -5,6 +5,7 @@ import {
   Check,
   ChevronDown,
   CirclePlus,
+  ClipboardList,
   FileText,
   Link2,
   Plus,
@@ -31,12 +32,19 @@ function roleBranchName(branches, id) {
   return branches.find((branch) => branch.id === id)?.name ?? 'Unknown branch'
 }
 
-export function CurriculumManager({ curricula, versions, branches, user, busy, onCreate, onUpdate, onCreateVersion, onSaveVersion, onPublish }) {
+export function CurriculumManager({ curricula, versions, assignments, cohorts, branches, user, busy, onNavigate, onCreate, onUpdate, onCreateVersion, onSaveVersion, onPublish, onAssignCohort, onToggleTopic, onCreateAssignment, onToggleAssignment }) {
   const [selectedId, setSelectedId] = useState(null)
   const [creating, setCreating] = useState(false)
   const [error, setError] = useState('')
+  const [cohortId, setCohortId] = useState('')
+  const [assignmentTitle, setAssignmentTitle] = useState('')
+  const [assignmentInstructions, setAssignmentInstructions] = useState('')
+  const [assignmentDueDate, setAssignmentDueDate] = useState('')
   const selected = curricula.find((curriculum) => curriculum.id === selectedId)
   const selectedVersions = versions.filter((version) => version.curriculum === selectedId).toSorted((left, right) => right.version_number - left.version_number)
+  const selectedAssignments = assignments.filter((assignment) => assignment.curriculum === selectedId)
+  const assignedCohorts = cohorts.filter((cohort) => cohort.curriculum === selectedId || (!cohort.curriculum && cohort.curriculum_title === selected?.name))
+  const availableCohorts = cohorts.filter((cohort) => cohort.branch === selected?.branch && cohort.status !== 'ARCHIVED' && !cohort.curriculum && !cohort.curriculum_version)
   const visibleBranches = user.application_role === 'SUPER_ADMIN'
     ? branches
     : branches.filter((branch) => branch.id === user.branch)
@@ -46,11 +54,12 @@ export function CurriculumManager({ curricula, versions, branches, user, busy, o
     const formData = new FormData(event.currentTarget)
     setError('')
     try {
-      const created = await onCreate({
+      const input = {
         name: formData.get('name'),
         description: formData.get('description'),
-        branch: Number(formData.get('branch')),
-      })
+      }
+      if (formData.has('branch')) input.branch = Number(formData.get('branch'))
+      const created = await onCreate(input)
       setSelectedId(created.id)
       setCreating(false)
     } catch (saveError) {
@@ -78,6 +87,52 @@ export function CurriculumManager({ curricula, versions, branches, user, busy, o
         description: formData.get('description'),
         is_active: formData.get('is_active') === 'on',
       })
+    } catch (saveError) {
+      setError(saveError.message)
+    }
+  }
+
+  async function assignSelectedCohort(event) {
+    event.preventDefault()
+    setError('')
+    try {
+      await onAssignCohort(Number(cohortId), selected.id)
+      setCohortId('')
+    } catch (saveError) {
+      setError(saveError.message)
+    }
+  }
+
+  async function createAssignment(event) {
+    event.preventDefault()
+    setError('')
+    try {
+      await onCreateAssignment(selected.id, {
+        title: assignmentTitle,
+        instructions: assignmentInstructions,
+        due_date: assignmentDueDate || null,
+      })
+      setAssignmentTitle('')
+      setAssignmentInstructions('')
+      setAssignmentDueDate('')
+    } catch (saveError) {
+      setError(saveError.message)
+    }
+  }
+
+  async function toggleTopic(topic) {
+    setError('')
+    try {
+      await onToggleTopic(selected.id, topic.id, !topic.is_active)
+    } catch (saveError) {
+      setError(saveError.message)
+    }
+  }
+
+  async function toggleAssignment(assignment) {
+    setError('')
+    try {
+      await onToggleAssignment(selected.id, assignment.id, !assignment.is_active)
     } catch (saveError) {
       setError(saveError.message)
     }
@@ -112,17 +167,40 @@ export function CurriculumManager({ curricula, versions, branches, user, busy, o
             <button type="button" onClick={() => { setSelectedId(null); setError('') }} aria-label="Back to curricula" className="mt-1 grid size-9 shrink-0 place-items-center border border-hub-line bg-white hover:border-hub-purple hover:text-hub-purple"><ArrowLeft size={17} aria-hidden="true" /></button>
             <div className="min-w-0"><h1 className="break-words text-2xl font-semibold tracking-tight">{selected.name}</h1><p className="mt-1 text-sm text-hub-muted">{roleBranchName(branches, selected.branch)} · {selectedVersions.length} version{selectedVersions.length === 1 ? '' : 's'}</p></div>
           </div>
-          {!draftVersion && <button type="button" disabled={busy} onClick={createVersion} className="inline-flex min-h-10 items-center gap-2 bg-hub-purple px-3 text-sm font-semibold text-white hover:bg-hub-purple-dark disabled:opacity-50"><CirclePlus size={16} aria-hidden="true" />Create next version</button>}
+          <div className="flex flex-wrap gap-2">
+            <button type="button" onClick={() => onNavigate('assessments')} className="inline-flex min-h-10 items-center gap-2 border border-hub-line bg-white px-3 text-sm font-semibold hover:border-hub-purple"><ClipboardList size={15} aria-hidden="true" />Manage assessments</button>
+            {!draftVersion && <button type="button" disabled={busy} onClick={createVersion} className="inline-flex min-h-10 items-center gap-2 bg-hub-purple px-3 text-sm font-semibold text-white hover:bg-hub-purple-dark disabled:opacity-50"><CirclePlus size={16} aria-hidden="true" />Create next version</button>}
+          </div>
         </div>
 
         {error && <p role="alert" className="border border-red-300 bg-red-50 px-3 py-2 text-sm text-red-900">{error}</p>}
+
+        <section className="space-y-3">
+          <div className="border-b border-hub-line pb-2"><h2 className="text-base font-semibold">Assigned cohorts</h2><p className="mt-1 text-xs text-hub-muted">Attach this curriculum to an existing cohort in its branch.</p></div>
+          {assignedCohorts.length > 0 && <ul className="divide-y divide-hub-line border-y border-hub-line bg-white">{assignedCohorts.map((cohort) => <li key={cohort.id} className="flex items-center justify-between gap-3 px-3 py-3"><span className="text-sm font-semibold">{cohort.name || 'Untitled cohort'}</span><span className="text-xs text-hub-muted">{cohort.status}</span></li>)}</ul>}
+          {availableCohorts.length > 0 ? <form onSubmit={assignSelectedCohort} className="flex flex-wrap items-end gap-3">
+            <label className="min-w-0 flex-1 text-xs font-semibold text-hub-muted">Existing cohort<select required value={cohortId} onChange={(event) => setCohortId(event.target.value)} className={`${textControl()} mt-1`}><option value="">Choose a cohort</option>{availableCohorts.map((cohort) => <option key={cohort.id} value={cohort.id}>{cohort.name || 'Untitled cohort'} · {cohort.status}</option>)}</select></label>
+            <button type="submit" disabled={busy || !cohortId} className="min-h-10 bg-hub-ink px-3 text-sm font-semibold text-white disabled:opacity-50">Assign curriculum</button>
+          </form> : <p className="text-sm text-hub-muted">No unassigned cohorts are available in this branch.</p>}
+        </section>
+
+        <section className="space-y-3">
+          <div className="border-b border-hub-line pb-2"><h2 className="text-base font-semibold">Assignments</h2><p className="mt-1 text-xs text-hub-muted">New assignments stay hidden from students until activated.</p></div>
+          <form onSubmit={createAssignment} className="grid gap-3 border-y border-hub-line bg-white p-4 sm:grid-cols-2">
+            <label className="text-xs font-semibold text-hub-muted">Assignment title<input required maxLength={180} value={assignmentTitle} onChange={(event) => setAssignmentTitle(event.target.value)} className={`${textControl()} mt-1`} /></label>
+            <label className="text-xs font-semibold text-hub-muted">Due date<input type="date" value={assignmentDueDate} onChange={(event) => setAssignmentDueDate(event.target.value)} className={`${textControl()} mt-1`} /></label>
+            <label className="text-xs font-semibold text-hub-muted sm:col-span-2">Instructions<textarea rows={2} value={assignmentInstructions} onChange={(event) => setAssignmentInstructions(event.target.value)} className={`${textControl('py-2')} mt-1 resize-y`} /></label>
+            <div className="sm:col-span-2"><button type="submit" disabled={busy || !assignmentTitle.trim()} className="min-h-9 bg-hub-ink px-3 text-sm font-semibold text-white disabled:opacity-50">Create assignment</button></div>
+          </form>
+          {selectedAssignments.length > 0 ? <ul className="divide-y divide-hub-line border-y border-hub-line bg-white">{selectedAssignments.map((assignment) => <li key={assignment.id} className="flex flex-wrap items-center justify-between gap-3 px-3 py-3"><div className="min-w-0"><p className="text-sm font-semibold">{assignment.title}</p>{assignment.instructions && <p className="mt-1 whitespace-pre-wrap text-xs text-hub-muted">{assignment.instructions}</p>}{assignment.due_date && <p className="mt-1 text-xs text-hub-muted">Due {displayDate(assignment.due_date)}</p>}</div><button type="button" disabled={busy} aria-pressed={assignment.is_active} onClick={() => toggleAssignment(assignment)} className="min-h-9 border border-hub-line px-3 text-xs font-semibold hover:border-hub-purple disabled:opacity-50">{assignment.is_active ? 'Hide from students' : 'Activate for students'}</button></li>)}</ul> : <p className="text-sm text-hub-muted">No assignments have been created.</p>}
+        </section>
 
         <div className="grid gap-8 xl:grid-cols-[minmax(0,1fr)_300px]">
           <div className="min-w-0 space-y-6">
             <form onSubmit={saveCurriculum} className="space-y-4 border-y border-hub-line bg-white p-4 sm:p-5">
               <div className="flex items-center justify-between gap-3"><h2 className="text-sm font-semibold">Curriculum details</h2><label className="inline-flex items-center gap-2 text-xs font-medium"><input name="is_active" type="checkbox" defaultChecked={selected.is_active} className="size-4 accent-[#94007e]" />Active</label></div>
-              <label className="block text-sm font-medium">Name<input name="name" required maxLength={180} defaultValue={selected.name} className={`${textControl()} mt-1.5`} /></label>
-              <label className="block text-sm font-medium">Description<textarea name="description" rows={2} defaultValue={selected.description} className={`${textControl('py-2.5')} mt-1.5 resize-y`} /></label>
+              <label className="block text-sm font-medium">Title<input name="name" required maxLength={180} defaultValue={selected.name} className={`${textControl()} mt-1.5`} /></label>
+              <label className="block text-sm font-medium">Teaching note<textarea name="description" rows={2} defaultValue={selected.description} placeholder="Guidance for admins and instructors" className={`${textControl('py-2.5')} mt-1.5 resize-y`} /></label>
               <div className="flex justify-end"><button type="submit" disabled={busy} className="inline-flex min-h-9 items-center gap-2 border border-hub-line bg-white px-3 text-sm font-semibold hover:border-hub-purple disabled:opacity-50"><Save size={15} aria-hidden="true" />Save details</button></div>
             </form>
 
@@ -131,14 +209,14 @@ export function CurriculumManager({ curricula, versions, branches, user, busy, o
                 <CurriculumVersionEditor key={draftVersion.id} version={draftVersion} busy={busy} onSave={saveDraft} onPublish={publish} />
                 <section className="space-y-3">
                   <h2 className="text-sm font-semibold">Previously published</h2>
-                  {selectedVersions.filter((version) => version.status === 'PUBLISHED').map((version) => <PublishedVersion key={version.id} version={version} />)}
+                  {selectedVersions.filter((version) => version.status === 'PUBLISHED').map((version) => <PublishedVersion key={version.id} version={version} busy={busy} onToggleTopic={toggleTopic} />)}
                 </section>
               </>
             ) : (
               <section className="space-y-3">
                 <h2 className="text-sm font-semibold">Published learning structure</h2>
                 {selectedVersions.filter((version) => version.status === 'PUBLISHED').map((version) => (
-                  <PublishedVersion key={version.id} version={version} />
+                  <PublishedVersion key={version.id} version={version} busy={busy} onToggleTopic={toggleTopic} />
                 ))}
                 {!selectedVersions.some((version) => version.status === 'PUBLISHED') && <p className="border-y border-hub-line bg-white px-4 py-8 text-sm text-hub-muted">This curriculum has no published version yet. Create a draft to define its learning structure.</p>}
               </section>
@@ -177,8 +255,8 @@ export function CurriculumManager({ curricula, versions, branches, user, busy, o
         <form onSubmit={createCurriculum} className="space-y-4 border-y border-hub-line bg-white p-4 sm:p-5">
           <div className="flex items-start justify-between gap-4"><div><h2 className="font-semibold">Create curriculum</h2><p className="mt-1 text-xs text-hub-muted">A draft version will be created for this branch.</p></div><button type="button" onClick={() => setCreating(false)} className="px-2 py-1 text-sm font-semibold text-hub-muted">Close</button></div>
           {user.application_role === 'SUPER_ADMIN' && <label className="block text-sm font-medium">Branch<select name="branch" required className={`${textControl()} mt-1.5`}>{visibleBranches.filter((branch) => branch.is_active).map((branch) => <option key={branch.id} value={branch.id}>{branch.name}</option>)}</select></label>}
-          <label className="block text-sm font-medium">Curriculum name<input name="name" required maxLength={180} placeholder="e.g. Membership Foundations" className={`${textControl()} mt-1.5`} /></label>
-          <label className="block text-sm font-medium">Description<textarea name="description" rows={2} placeholder="What does this learning plan cover?" className={`${textControl('py-2.5')} mt-1.5 resize-y`} /></label>
+          <label className="block text-sm font-medium">Title<input name="name" required maxLength={180} placeholder="e.g. Membership Foundations" className={`${textControl()} mt-1.5`} /></label>
+          <label className="block text-sm font-medium">Teaching note<textarea name="description" rows={2} placeholder="Guidance for admins and instructors" className={`${textControl('py-2.5')} mt-1.5 resize-y`} /></label>
           <div className="flex justify-end"><button type="submit" disabled={busy} className="inline-flex min-h-10 items-center gap-2 bg-hub-ink px-4 text-sm font-semibold text-white hover:bg-neutral-700 disabled:opacity-50"><Check size={16} aria-hidden="true" />Create curriculum</button></div>
         </form>
       )}
@@ -191,7 +269,7 @@ export function CurriculumManager({ curricula, versions, branches, user, busy, o
             const latest = versionsForCurriculum.toSorted((left, right) => right.version_number - left.version_number)[0]
             return (
               <tr key={curriculum.id} className={`border-t border-hub-line ${index % 2 ? 'bg-[#fcfbfc]' : 'bg-white'}`}>
-                <td className="px-4 py-3.5"><span className="block truncate text-sm font-semibold">{curriculum.name}</span><span className="mt-1 block truncate text-xs text-hub-muted">{curriculum.description || 'No description'}</span></td>
+                <td className="px-4 py-3.5"><span className="block truncate text-sm font-semibold">{curriculum.name}</span><span className="mt-1 block truncate text-xs text-hub-muted">{curriculum.description ? `Teaching note: ${curriculum.description}` : 'No teaching note'}</span></td>
                 {user.application_role === 'SUPER_ADMIN' && <td className="truncate px-4 py-3.5 text-sm text-hub-muted">{roleBranchName(branches, curriculum.branch)}</td>}
                 <td className="px-4 py-3.5 text-sm tabular-nums">{latest ? `v${latest.version_number}` : 'No versions'}</td>
                 <td className="px-4 py-3.5"><span className={`text-xs font-semibold ${curriculum.is_active ? 'text-emerald-800' : 'text-hub-muted'}`}>{curriculum.is_active ? 'Active' : 'Inactive'}</span></td>
@@ -336,12 +414,12 @@ function CurriculumVersionEditor({ version, busy, onSave, onPublish }) {
   )
 }
 
-function PublishedVersion({ version }) {
+function PublishedVersion({ version, busy, onToggleTopic }) {
   return (
     <article className="border-y border-hub-line bg-white">
       <div className="flex items-center justify-between gap-3 border-b border-hub-line px-4 py-3"><h3 className="text-sm font-semibold">Version {version.version_number}</h3><span className="bg-hub-ink px-2 py-1 text-[10px] font-bold uppercase text-white">Published</span></div>
       <ol className="divide-y divide-hub-line">
-        {version.topics.map((topic) => <li key={topic.id} className="px-4 py-3"><h4 className="text-sm font-semibold">{topic.title}</h4>{topic.description && <p className="mt-1 text-sm leading-5 text-hub-muted">{topic.description}</p>}<ul className="mt-2 space-y-1">{topic.objectives.map((objective) => <li key={objective.id} className="text-xs text-hub-muted">Objective: {objective.text}</li>)}{topic.lessons.map((lesson) => <li key={lesson.id} className="flex items-start gap-2 text-xs text-hub-ink"><FileText size={14} className="mt-0.5 shrink-0 text-hub-purple" aria-hidden="true" /><span>{lesson.title}{lesson.materials.length > 0 && <span className="ml-2 text-hub-muted">{lesson.materials.length} link{lesson.materials.length === 1 ? '' : 's'}</span>}</span></li>)}</ul></li>)}
+        {version.topics.map((topic) => <li key={topic.id} className="px-4 py-3"><div className="flex flex-wrap items-start justify-between gap-3"><div><h4 className="text-sm font-semibold">{topic.title}</h4>{topic.description && <p className="mt-1 text-sm leading-5 text-hub-muted">{topic.description}</p>}{topic.notes && <p className="mt-2 whitespace-pre-wrap border-l-2 border-hub-purple pl-3 text-sm leading-5"><span className="font-semibold">Teaching note: </span>{topic.notes}</p>}</div><button type="button" disabled={busy} aria-pressed={topic.is_active} onClick={() => onToggleTopic(topic)} className="min-h-9 border border-hub-line px-3 text-xs font-semibold hover:border-hub-purple disabled:opacity-50">{topic.is_active ? 'Hide from students' : 'Activate for students'}</button></div><ul className="mt-2 space-y-1">{topic.objectives.map((objective) => <li key={objective.id} className="text-xs text-hub-muted">Objective: {objective.text}</li>)}{topic.lessons.map((lesson) => <li key={lesson.id} className="text-xs text-hub-ink"><span className="flex items-start gap-2"><FileText size={14} className="mt-0.5 shrink-0 text-hub-purple" aria-hidden="true" />{lesson.title}{lesson.materials.length > 0 && <span className="text-hub-muted">{lesson.materials.length} link{lesson.materials.length === 1 ? '' : 's'}</span>}</span>{lesson.notes && <span className="mt-1 block whitespace-pre-wrap pl-6 text-hub-muted">Teaching note: {lesson.notes}</span>}</li>)}</ul></li>)}
       </ol>
     </article>
   )

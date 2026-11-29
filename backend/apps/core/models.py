@@ -65,6 +65,39 @@ class Curriculum(models.Model):
         super().save(*args, **kwargs)
 
 
+class CurriculumAssignment(models.Model):
+    curriculum = models.ForeignKey(
+        Curriculum,
+        on_delete=models.CASCADE,
+        related_name="assignments",
+    )
+    title = models.CharField(max_length=180)
+    instructions = models.TextField(blank=True)
+    due_date = models.DateField(null=True, blank=True)
+    is_active = models.BooleanField(default=False)
+    created_by = models.ForeignKey(
+        "accounts.User",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="created_curriculum_assignments",
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ("due_date", "created_at", "pk")
+
+    def clean(self):
+        super().clean()
+        if not self.title.strip():
+            raise ValidationError({"title": "Assignment title cannot be blank."})
+
+    def save(self, *args, **kwargs):
+        self.full_clean()
+        super().save(*args, **kwargs)
+
+
 class CurriculumVersion(models.Model):
     class Status(models.TextChoices):
         DRAFT = "DRAFT", "Draft"
@@ -142,6 +175,7 @@ class CurriculumVersion(models.Model):
         return {
             "curriculum_id": getattr(self, "curriculum_id", None),
             "curriculum_name": self.curriculum.name,
+            "curriculum_note": self.curriculum.description,
             "version_id": self.pk,
             "version_number": self.version_number,
             "published_at": self.published_at.isoformat() if self.published_at else None,
@@ -197,6 +231,7 @@ class CurriculumTopic(models.Model):
     title = models.CharField(max_length=180)
     description = models.TextField(blank=True)
     notes = models.TextField(blank=True)
+    is_active = models.BooleanField(default=False)
     position = models.PositiveIntegerField(default=0)
 
     class Meta:
@@ -330,6 +365,13 @@ class Cohort(models.Model):
         on_delete=models.PROTECT,
         related_name="cohorts",
     )
+    curriculum = models.ForeignKey(
+        Curriculum,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="cohorts",
+    )
     name = models.CharField(max_length=150, blank=True)
     description = models.TextField(blank=True)
     start_date = models.DateField(null=True, blank=True)
@@ -400,16 +442,15 @@ class Cohort(models.Model):
                 errors["curriculum_version"] = "The curriculum must belong to the cohort's branch."
             elif curriculum_version.status != CurriculumVersion.Status.PUBLISHED:
                 errors["curriculum_version"] = "Only published curriculum versions can be assigned to cohorts."
+        curriculum_id = getattr(self, "curriculum_id", None)
+        curriculum = cast(Curriculum | None, getattr(self, "curriculum", None))
+        if curriculum_id and curriculum is not None:
+            if getattr(curriculum, "branch_id", None) != branch_id:
+                errors["curriculum"] = "The curriculum must belong to the cohort's branch."
+            if curriculum_version_id and curriculum_version is not None and curriculum.pk != curriculum_version.curriculum_id:
+                errors["curriculum"] = "Choose the same curriculum as the assigned version."
 
         if self.status == self.Status.READY:
-            legacy_ready_without_curriculum = (
-                self.pk is not None
-                and Cohort.objects.filter(
-                    pk=self.pk,
-                    status=self.Status.READY,
-                    curriculum_version__isnull=True,
-                ).exists()
-            )
             if not self.name.strip():
                 errors["name"] = "A cohort name is required before a cohort can be Ready."
             if not self.description.strip():
@@ -420,8 +461,6 @@ class Cohort(models.Model):
                 errors["end_date"] = "An end date is required before a cohort can be Ready."
             if instructor_id is None:
                 errors["instructor"] = "An Instructor must be assigned before a cohort can be Ready."
-            if curriculum_version_id is None and not legacy_ready_without_curriculum:
-                errors["curriculum_version"] = "A published curriculum must be assigned before a cohort can be Ready."
             if self.pk is None or not Enrollment.objects.filter(cohort_id=self.pk).exists():
                 errors["students"] = "At least one student must be enrolled before a cohort can be Ready."
 
@@ -503,6 +542,7 @@ class Session(models.Model):
     )
     title = models.CharField(max_length=180)
     description = models.TextField(blank=True)
+    teaching_note = models.TextField(blank=True)
     date = models.DateField()
     start_time = models.TimeField()
     end_time = models.TimeField()
@@ -552,6 +592,20 @@ class Session(models.Model):
     def save(self, *args, **kwargs):
         self.full_clean()
         super().save(*args, **kwargs)
+
+
+class SessionAssignment(models.Model):
+    session = models.ForeignKey(Session, on_delete=models.CASCADE, related_name="assignments")
+    title = models.CharField(max_length=180)
+    instructions = models.TextField(blank=True)
+    due_date = models.DateField(null=True, blank=True)
+    is_active = models.BooleanField(default=False)
+    created_by = models.ForeignKey("accounts.User", on_delete=models.SET_NULL, null=True, blank=True, related_name="created_session_assignments")
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ("created_at", "pk")
 
 
 class Attendance(models.Model):
@@ -693,6 +747,7 @@ class Assessment(models.Model):
     class Type(models.TextChoices):
         QUIZ = "QUIZ", "Quiz"
         EXAM = "EXAM", "Examination"
+        THEORY = "THEORY", "Theory"
 
     class Status(models.TextChoices):
         DRAFT = "DRAFT", "Draft"
@@ -710,6 +765,7 @@ class Assessment(models.Model):
         blank=True,
         related_name="assessments",
     )
+    session = models.ForeignKey(Session, on_delete=models.PROTECT, null=True, blank=True, related_name="assessments")
     curriculum_topic = models.ForeignKey(
         CurriculumTopic,
         on_delete=models.PROTECT,
@@ -759,6 +815,9 @@ class Assessment(models.Model):
             errors["cohort"] = "Choose exactly one cohort or curriculum topic for this assessment."
         if cohort_id and cohort is not None and getattr(cohort, "branch_id", None) != branch_id:
             errors["cohort"] = "The cohort must belong to the assessment branch."
+        session = cast(Session | None, getattr(self, "session", None))
+        if session is not None and (cohort_id is None or getattr(session, "cohort_id", None) != cohort_id):
+            errors["session"] = "The session must belong to the selected cohort."
         if topic_id and topic is not None:
             topic_branch_id = getattr(topic.version.curriculum, "branch_id", None)
             if topic_branch_id != branch_id:
@@ -786,6 +845,7 @@ class Assessment(models.Model):
                 immutable_fields = (
                     "branch_id",
                     "cohort_id",
+                    "session_id",
                     "curriculum_topic_id",
                     "title",
                     "description",

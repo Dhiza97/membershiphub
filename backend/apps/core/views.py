@@ -1,7 +1,7 @@
 from typing import cast
 from typing import Any
 from zoneinfo import ZoneInfo
-from datetime import timedelta
+from datetime import datetime, timedelta
 from decimal import Decimal
 from io import BytesIO
 
@@ -32,6 +32,7 @@ from .models import (
     Branch,
     Certificate,
     Cohort,
+    CurriculumAssignment,
     Curriculum,
     CurriculumLesson,
     CurriculumObjective,
@@ -45,6 +46,7 @@ from .models import (
     QuestionBank,
     QuestionOption,
     Session,
+    SessionAssignment,
 )
 from .certificates import render_certificate_pdf
 from .serializers import (
@@ -61,7 +63,9 @@ from .serializers import (
     CertificateUploadSerializer,
     CohortFilterSerializer,
     CohortSerializer,
+    CurriculumAssignmentSerializer,
     CurriculumSerializer,
+    CurriculumTopicSerializer,
     CurriculumVersionDetailSerializer,
     CurriculumVersionDraftSerializer,
     CurriculumVersionSummarySerializer,
@@ -70,6 +74,7 @@ from .serializers import (
     GraduationRequirementsSerializer,
     QuestionBankQuestionSerializer,
     SessionSerializer,
+    SessionAssignmentSerializer,
 )
 
 
@@ -143,11 +148,25 @@ class IsSessionOperator(BasePermission):
         )
 
 
+class IsCurriculumStaff(BasePermission):
+    def has_permission(self, request, view) -> bool:  # pyright: ignore[reportIncompatibleMethodOverride]
+        user = request.user
+        return bool(
+            user
+            and user.is_authenticated
+            and (
+                user.is_super_admin()
+                or user.is_branch_admin()
+                or user.application_role == User.ApplicationRole.INSTRUCTOR
+            )
+        )
+
+
 class CohortScopeMixin:
     def get_cohort_queryset(self):
         request = cast(Request, getattr(self, "request"))
         user = request.user
-        queryset = Cohort.objects.select_related("branch", "instructor", "curriculum_version__curriculum").prefetch_related(
+        queryset = Cohort.objects.select_related("branch", "instructor", "curriculum", "curriculum_version__curriculum").prefetch_related(
             "enrollments__student"
         )
         if user.is_super_admin():
@@ -252,6 +271,11 @@ class CurriculumScopeMixin:
             return queryset
         if user.is_branch_admin() and user.branch_id:
             return queryset.filter(branch_id=user.branch_id)
+        if user.application_role == User.ApplicationRole.INSTRUCTOR:
+            return queryset.filter(
+                Q(cohorts__instructor_id=user.pk)
+                | Q(versions__cohorts__instructor_id=user.pk)
+            ).distinct()
         return queryset.none()
 
     def get_scoped_curriculum(self, curriculum_id):
@@ -259,8 +283,11 @@ class CurriculumScopeMixin:
 
 
 class CurriculumListCreateView(CurriculumScopeMixin, ListCreateAPIView):
-    permission_classes = (IsAuthenticated, IsCohortManager)
     serializer_class = CurriculumSerializer
+
+    def get_permissions(self):
+        permission = IsCohortManager if self.request.method == "POST" else IsCurriculumStaff
+        return [IsAuthenticated(), permission()]
 
     def get_queryset(self) -> QuerySet[Curriculum]:  # pyright: ignore[reportIncompatibleMethodOverride]
         queryset = self.get_curriculum_queryset()
@@ -278,9 +305,93 @@ class CurriculumListCreateView(CurriculumScopeMixin, ListCreateAPIView):
         return context
 
 
+class StudentCurriculumListView(APIView):
+    permission_classes = (IsAuthenticated,)
+
+    def get(self, request):
+        if request.user.application_role != User.ApplicationRole.STUDENT:
+            raise ValidationError({"detail": "Only Students can access curricula here."})
+        cohorts = list(
+            Cohort.objects.filter(enrollments__student=request.user)
+            .select_related("curriculum", "curriculum_version__curriculum")
+            .distinct()
+        )
+        cohort_ids = [cohort.pk for cohort in cohorts]
+        curricula = Curriculum.objects.filter(is_active=True).filter(
+            Q(cohorts__pk__in=cohort_ids)
+            | Q(versions__cohorts__pk__in=cohort_ids)
+        ).distinct().order_by("name")
+        content = []
+        for curriculum in curricula:
+            assigned_cohorts = [
+                cohort for cohort in cohorts
+                if cohort.curriculum_id == curriculum.pk
+                or (cohort.curriculum_version and cohort.curriculum_version.curriculum_id == curriculum.pk)
+            ]
+            version_ids = {
+                cohort.curriculum_version_id
+                for cohort in assigned_cohorts
+                if cohort.curriculum_version_id
+            }
+            if not version_ids:
+                latest = CurriculumVersion.objects.filter(
+                    curriculum=curriculum,
+                    status=CurriculumVersion.Status.PUBLISHED,
+                ).order_by("-version_number").first()
+                if latest:
+                    version_ids.add(latest.pk)
+            topics = CurriculumTopic.objects.filter(
+                version_id__in=version_ids,
+                version__status=CurriculumVersion.Status.PUBLISHED,
+                is_active=True,
+            ).prefetch_related("objectives", "lessons__materials")
+            topic_content = []
+            for topic in topics:
+                topic_content.append({
+                    "id": topic.pk,
+                    "title": topic.title,
+                    "description": topic.description,
+                    "objectives": [
+                        {"id": objective.pk, "text": objective.text}
+                        for objective in topic.objectives.all()
+                    ],
+                    "lessons": [
+                        {
+                            "id": lesson.pk,
+                            "title": lesson.title,
+                            "description": lesson.description,
+                            "materials": [
+                                {
+                                    "id": material.pk,
+                                    "title": material.title,
+                                    "url": material.url,
+                                    "material_type": material.material_type,
+                                    "description": material.description,
+                                }
+                                for material in lesson.materials.all()
+                            ],
+                        }
+                        for lesson in topic.lessons.all()
+                    ],
+                })
+            assignments = CurriculumAssignment.objects.filter(
+                curriculum=curriculum,
+                is_active=True,
+            ).values("id", "title", "instructions", "due_date")
+            content.append({
+                "id": curriculum.pk,
+                "title": curriculum.name,
+                "cohorts": [{"id": cohort.pk, "name": cohort.name} for cohort in assigned_cohorts],
+                "topics": topic_content,
+                "assignments": list(assignments),
+            })
+        return Response(content)
+
+
 class CurriculumDetailView(CurriculumScopeMixin, RetrieveUpdateAPIView):
-    permission_classes = (IsAuthenticated, IsCohortManager)
     serializer_class = CurriculumSerializer
+
+    permission_classes = (IsAuthenticated, IsCurriculumStaff)
 
     def get_queryset(self) -> QuerySet[Curriculum]:  # pyright: ignore[reportIncompatibleMethodOverride]
         return self.get_curriculum_queryset()
@@ -291,8 +402,65 @@ class CurriculumDetailView(CurriculumScopeMixin, RetrieveUpdateAPIView):
         return context
 
 
+class CurriculumTopicActivationView(CurriculumScopeMixin, APIView):
+    permission_classes = (IsAuthenticated, IsCurriculumStaff)
+
+    def patch(self, request, curriculum_id, topic_id):
+        curriculum = self.get_scoped_curriculum(curriculum_id)
+        topic = get_object_or_404(
+            CurriculumTopic.objects.select_related("version"),
+            pk=topic_id,
+            version__curriculum=curriculum,
+        )
+        is_active = request.data.get("is_active")
+        if not isinstance(is_active, bool):
+            raise ValidationError({"is_active": "Provide true or false."})
+        if is_active and topic.version.status != CurriculumVersion.Status.PUBLISHED:
+            raise ValidationError({"status": "Publish the curriculum version before activating a topic."})
+        CurriculumTopic.objects.filter(pk=topic.pk).update(is_active=is_active)
+        topic.refresh_from_db()
+        return Response(CurriculumTopicSerializer(topic).data)
+
+
+class CurriculumAssignmentListCreateView(CurriculumScopeMixin, APIView):
+    permission_classes = (IsAuthenticated, IsCurriculumStaff)
+
+    def get(self, request, curriculum_id):
+        curriculum = self.get_scoped_curriculum(curriculum_id)
+        assignments = CurriculumAssignment.objects.filter(curriculum=curriculum)
+        return Response(CurriculumAssignmentSerializer(assignments, many=True).data)
+
+    def post(self, request, curriculum_id):
+        curriculum = self.get_scoped_curriculum(curriculum_id)
+        serializer = CurriculumAssignmentSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        assignment = serializer.save(curriculum=curriculum, created_by=request.user)
+        return Response(CurriculumAssignmentSerializer(assignment).data, status=201)
+
+
+class CurriculumAssignmentDetailView(CurriculumScopeMixin, APIView):
+    permission_classes = (IsAuthenticated, IsCurriculumStaff)
+
+    def get_assignment(self, curriculum_id, assignment_id):
+        curriculum = self.get_scoped_curriculum(curriculum_id)
+        return get_object_or_404(CurriculumAssignment, curriculum=curriculum, pk=assignment_id)
+
+    def patch(self, request, curriculum_id, assignment_id):
+        assignment = self.get_assignment(curriculum_id, assignment_id)
+        is_active = request.data.get("is_active")
+        if "is_active" in request.data and not isinstance(is_active, bool):
+            raise ValidationError({"is_active": "Provide true or false."})
+        serializer = CurriculumAssignmentSerializer(assignment, data=request.data, partial=True)
+        serializer.is_valid(raise_exception=True)
+        assignment = serializer.save()
+        if "is_active" in request.data:
+            assignment.is_active = is_active
+            assignment.save(update_fields=("is_active", "updated_at"))
+        return Response(CurriculumAssignmentSerializer(assignment).data)
+
+
 class CurriculumVersionListCreateView(CurriculumScopeMixin, APIView):
-    permission_classes = (IsAuthenticated, IsCohortManager)
+    permission_classes = (IsAuthenticated, IsCurriculumStaff)
 
     def get(self, request, curriculum_id):
         curriculum = self.get_scoped_curriculum(curriculum_id)
@@ -358,7 +526,7 @@ class CurriculumVersionListCreateView(CurriculumScopeMixin, APIView):
 
 
 class CurriculumVersionDetailView(CurriculumScopeMixin, APIView):
-    permission_classes = (IsAuthenticated, IsCohortManager)
+    permission_classes = (IsAuthenticated, IsCurriculumStaff)
 
     def get_version(self, curriculum_id, version_id):
         curriculum = self.get_scoped_curriculum(curriculum_id)
@@ -388,7 +556,7 @@ class CurriculumVersionDetailView(CurriculumScopeMixin, APIView):
 
 
 class CurriculumVersionPublishView(CurriculumScopeMixin, APIView):
-    permission_classes = (IsAuthenticated, IsCohortManager)
+    permission_classes = (IsAuthenticated, IsCurriculumStaff)
 
     def post(self, request, curriculum_id, version_id):
         version = get_object_or_404(
@@ -443,6 +611,81 @@ class SessionDetailView(SessionScopeMixin, RetrieveUpdateAPIView):
         context = super().get_serializer_context()
         context["cohort"] = self.get_cohort()
         return context
+
+
+class SessionAssignmentListCreateView(SessionScopeMixin, APIView):
+    permission_classes = (IsAuthenticated, IsSessionOperator)
+
+    def post(self, request, cohort_id, session_id):
+        session = self.get_session()
+        serializer = SessionAssignmentSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        assignment = serializer.save(session=session, created_by=request.user)
+        return Response(SessionAssignmentSerializer(assignment).data, status=201)
+
+
+class SessionAssignmentDetailView(SessionScopeMixin, APIView):
+    permission_classes = (IsAuthenticated, IsSessionOperator)
+
+    def patch(self, request, cohort_id, session_id, assignment_id):
+        assignment = get_object_or_404(SessionAssignment, session=self.get_session(), pk=assignment_id)
+        serializer = SessionAssignmentSerializer(assignment, data=request.data, partial=True)
+        serializer.is_valid(raise_exception=True)
+        serializer.save()
+        return Response(serializer.data)
+
+
+class StudentSessionListView(APIView):
+    permission_classes = (IsAuthenticated,)
+
+    def get(self, request):
+        if request.user.application_role != User.ApplicationRole.STUDENT:
+            raise PermissionDenied("Only students can access their sessions.")
+        now = timezone.now()
+        sessions = Session.objects.filter(
+            cohort__enrollments__student=request.user,
+            status=Session.Status.SCHEDULED,
+            date__gte=now.date() - timedelta(days=1),
+        ).select_related("cohort__branch").distinct()
+        upcoming = []
+        for session in sessions:
+            branch_timezone = ZoneInfo(session.cohort.branch.timezone)
+            ends_at = datetime.combine(session.date, session.end_time, tzinfo=branch_timezone)
+            if ends_at <= now:
+                continue
+            starts_at = datetime.combine(session.date, session.start_time, tzinfo=branch_timezone)
+            upcoming.append((starts_at, {
+                "id": session.pk,
+                "title": session.title,
+                "date": session.date,
+                "start_time": session.start_time,
+                "end_time": session.end_time,
+                "timezone": session.cohort.branch.timezone,
+                "cohort_name": session.cohort.name,
+            }))
+        upcoming.sort(key=lambda item: (item[0], item[1]["id"]))
+        return Response([item[1] for item in upcoming])
+
+
+class StudentSessionAssignmentListView(APIView):
+    permission_classes = (IsAuthenticated,)
+
+    def get(self, request):
+        if request.user.application_role != User.ApplicationRole.STUDENT:
+            raise PermissionDenied("Only students can access their assignments.")
+        assignments = SessionAssignment.objects.filter(
+            session__cohort__enrollments__student=request.user,
+            session__status__in=(Session.Status.SCHEDULED, Session.Status.COMPLETED),
+            is_active=True,
+        ).select_related("session__cohort").distinct()
+        return Response([{
+            "id": assignment.pk,
+            "title": assignment.title,
+            "instructions": assignment.instructions,
+            "due_date": assignment.due_date,
+            "session_title": assignment.session.title,
+            "cohort_name": assignment.session.cohort.name,
+        } for assignment in assignments])
 
 
 class SessionAttendanceListCreateView(SessionScopeMixin, ListCreateAPIView):
@@ -602,7 +845,11 @@ class AssessmentScopeMixin:
         if user.is_branch_admin() and user.branch_id:
             return queryset.filter(branch_id=user.branch_id)
         if user.application_role == User.ApplicationRole.INSTRUCTOR and user.branch_id:
-            return queryset.filter(branch_id=user.branch_id, cohort__instructor_id=user.pk)
+            return queryset.filter(branch_id=user.branch_id).filter(
+                Q(cohort__instructor_id=user.pk)
+                | Q(curriculum_topic__version__curriculum__cohorts__instructor_id=user.pk)
+                | Q(curriculum_topic__version__cohorts__instructor_id=user.pk)
+            ).distinct()
         return queryset.none()
 
     def get_assessment(self, assessment_id):
@@ -742,6 +989,7 @@ class AssessmentNewVersionView(AssessmentScopeMixin, APIView):
         draft = Assessment.objects.create(
             branch=original.branch,
             cohort=original.cohort,
+            session=original.session,
             curriculum_topic=original.curriculum_topic,
             title=original.title,
             description=original.description,
@@ -823,11 +1071,7 @@ class StudentAssessmentListView(APIView):
         if request.user.application_role != User.ApplicationRole.STUDENT:
             raise ValidationError({"detail": "Only Students can access assessments here."})
         cohort_ids = list(Enrollment.objects.filter(student=request.user).values_list("cohort_id", flat=True))
-        curriculum_version_ids = list(Cohort.objects.filter(pk__in=cohort_ids).values_list("curriculum_version_id", flat=True))
-        assessments = Assessment.objects.filter(status=Assessment.Status.PUBLISHED).filter(
-            Q(cohort_id__in=cohort_ids)
-            | Q(curriculum_topic__version_id__in=curriculum_version_ids)
-        ).distinct()
+        assessments = Assessment.objects.filter(status=Assessment.Status.PUBLISHED, cohort_id__in=cohort_ids)
         now = timezone.now()
         can_start = {}
         for assessment in assessments:
@@ -918,11 +1162,6 @@ class StudentAssessmentAttemptStartView(APIView):
             getattr(assessment, "cohort_id", None) is not None
             and Enrollment.objects.filter(cohort_id=getattr(assessment, "cohort_id", None), student=student).exists()
         )
-        if getattr(assessment, "curriculum_topic_id", None):
-            enrolled = enrolled or Enrollment.objects.filter(
-                student=student,
-                cohort__curriculum_version_id=getattr(assessment.curriculum_topic, "version_id", None),
-            ).exists()
         if not enrolled:
             raise ValidationError({"assessment": "You are not enrolled in this assessment's cohort."})
         now = timezone.now()

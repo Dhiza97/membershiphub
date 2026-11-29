@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useState } from 'react'
 import {
 	Building2,
-	BookOpen,
 	Award,
 	ClipboardList,
 	ChartNoAxesCombined,
@@ -14,7 +13,6 @@ import { AppShell } from './components/AppShell.jsx'
 import { LoadingScreen, LoginScreen, MissingCohort } from './components/AuthScreens.jsx'
 import { AccountSecurity, BranchInfo, BranchManager, UserManager } from './pages/AdminScreens.jsx'
 import { CohortBoard, CohortDetail, CohortWizard } from './pages/CohortScreens.jsx'
-import { CurriculumManager } from './pages/CurriculumScreens.jsx'
 import { SessionManager } from './pages/SessionScreens.jsx'
 import { AssessmentManager, StudentAssessments } from './pages/AssessmentScreens.jsx'
 import { ResultsManager } from './pages/ResultsScreens.jsx'
@@ -28,7 +26,6 @@ const NAV_ITEMS = {
 		{ id: 'cohorts', label: 'Cohorts', icon: GraduationCap },
 		{ id: 'assessments', label: 'Assessments', icon: ClipboardList },
 		{ id: 'results', label: 'Results', icon: ChartNoAxesCombined },
-		{ id: 'curricula', label: 'Curricula', icon: BookOpen },
 		{ id: 'users', label: 'People', icon: UsersRound },
 		{ id: 'branches', label: 'Branches', icon: Building2 },
 		{ id: 'security', label: 'Account security', icon: ShieldCheck },
@@ -38,7 +35,6 @@ const NAV_ITEMS = {
 		{ id: 'cohorts', label: 'Cohorts', icon: GraduationCap },
 		{ id: 'assessments', label: 'Assessments', icon: ClipboardList },
 		{ id: 'results', label: 'Results', icon: ChartNoAxesCombined },
-		{ id: 'curricula', label: 'Curricula', icon: BookOpen },
 		{ id: 'users', label: 'People', icon: UsersRound },
 		{ id: 'branch-info', label: 'My branch', icon: Building2 },
 	],
@@ -58,7 +54,6 @@ const NAV_ITEMS = {
 const PAGE_TITLES = {
 	dashboard: 'Dashboard',
 	cohorts: 'Cohort management',
-	curricula: 'Curriculum management',
 	'cohort-detail': 'Cohort detail',
 	'cohort-wizard': 'Cohort setup',
 	sessions: 'Sessions and attendance',
@@ -74,6 +69,7 @@ export default function App() {
 	const [snapshot, setSnapshot] = useState(null)
 	const [view, setView] = useState('dashboard')
 	const [selectedCohortId, setSelectedCohortId] = useState(null)
+	const [assessmentSession, setAssessmentSession] = useState(null)
 	const [busy, setBusy] = useState(false)
 	const [notice, setNotice] = useState('')
 	const [loadError, setLoadError] = useState('')
@@ -87,6 +83,18 @@ export default function App() {
 		api.snapshot()
 			.then((data) => {
 				if (active) {
+					try {
+						const saved = JSON.parse(window.sessionStorage.getItem('membershiphub-navigation') || 'null')
+						const allowedViews = (NAV_ITEMS[data.currentUser?.application_role] ?? []).map((item) => item.id)
+						const validCohort = data.cohorts.some((cohort) => cohort.id === saved?.cohortId)
+						const canCreateCohort = ['SUPER_ADMIN', 'BRANCH_ADMIN'].includes(data.currentUser?.application_role)
+						if (saved?.userId === data.currentUser?.id && (allowedViews.includes(saved.view) || (validCohort && ['cohort-detail', 'cohort-wizard', 'sessions'].includes(saved.view)) || (saved.view === 'cohort-wizard' && !saved.cohortId && canCreateCohort))) {
+							setView(saved.view)
+							setSelectedCohortId(validCohort ? saved.cohortId : null)
+						}
+					} catch {
+						window.sessionStorage.removeItem('membershiphub-navigation')
+					}
 					setSnapshot(data)
 				}
 			})
@@ -95,6 +103,15 @@ export default function App() {
 			})
 		return () => { active = false }
 	}, [])
+
+	useEffect(() => {
+		if (!snapshot?.currentUser) return
+		try {
+			window.sessionStorage.setItem('membershiphub-navigation', JSON.stringify({ userId: snapshot.currentUser.id, view, cohortId: selectedCohortId }))
+		} catch {
+			return
+		}
+	}, [snapshot?.currentUser, view, selectedCohortId])
 
 	useEffect(() => {
 		if (!notice) return undefined
@@ -162,9 +179,6 @@ export default function App() {
 		: currentUser.application_role === 'INSTRUCTOR'
 			? snapshot.cohorts.filter((cohort) => cohort.instructor === currentUser.id)
 			: snapshot.cohorts.filter((cohort) => cohort.branch === currentUser.branch)
-	const visibleCurricula = isSuperAdmin ? snapshot.curricula : snapshot.curricula.filter((curriculum) => curriculum.branch === currentUser.branch)
-	const visibleCurriculumIds = new Set(visibleCurricula.map((curriculum) => curriculum.id))
-	const visibleCurriculumVersions = snapshot.curriculumVersions.filter((version) => visibleCurriculumIds.has(version.curriculum))
 	const selectedCohort = snapshot.cohorts.find((cohort) => cohort.id === selectedCohortId)
 
 	async function saveCohort(input) {
@@ -188,39 +202,8 @@ export default function App() {
 		await mutate(() => api.saveBranch(input), input.id ? 'Branch updated.' : 'Branch created.')
 	}
 
-	async function saveCurriculum(input) {
-		const data = await mutate(
-			() => api.saveCurriculum(input, currentUser),
-			input.id ? 'Curriculum details saved.' : 'Curriculum and initial draft created.',
-		)
-		return data.curricula.find((curriculum) => (
-			curriculum.branch === (currentUser.application_role === 'BRANCH_ADMIN' ? currentUser.branch : Number(input.branch))
-			&& curriculum.name.toLowerCase() === input.name.trim().toLowerCase()
-		))
-	}
-
-	async function createCurriculum(input) {
-		const data = await mutate(
-			() => api.saveCurriculum(input, currentUser),
-			'Curriculum and initial draft created.',
-		)
-		const branchId = currentUser.application_role === 'BRANCH_ADMIN' ? currentUser.branch : Number(input.branch)
-		return data.curricula.find((curriculum) => (
-			curriculum.branch === branchId
-			&& curriculum.name.toLowerCase() === input.name.trim().toLowerCase()
-		))
-	}
-
-	async function createCurriculumVersion(curriculumId, changeNote) {
-		await mutate(() => api.createCurriculumVersion(curriculumId, changeNote, currentUser), 'New editable version created.')
-	}
-
-	async function saveCurriculumVersion(curriculumId, versionId, input) {
-		await mutate(() => api.saveCurriculumVersion(curriculumId, versionId, input, currentUser), 'Curriculum draft saved.')
-	}
-
-	async function publishCurriculumVersion(curriculumId, versionId) {
-		await mutate(() => api.publishCurriculumVersion(curriculumId, versionId, currentUser), 'Curriculum version published.')
+	async function saveSessionAssignment(cohortId, sessionId, input) {
+		await mutate(() => input.id ? api.updateSessionAssignment(cohortId, sessionId, input.id, input) : api.createSessionAssignment(cohortId, sessionId, input), 'Assignment saved.')
 	}
 
 	async function saveSession(input) {
@@ -229,7 +212,7 @@ export default function App() {
 			input.id ? 'Session updated.' : 'Session scheduled.',
 		)
 		return data.sessions.find((session) => session.id === input.id)
-			?? data.sessions.reduce((latest, session) => session.id > latest.id ? session : latest, data.sessions[0])
+			?? data.sessions.filter((session) => session.cohort === input.cohort).reduce((latest, session) => !latest || session.id > latest.id ? session : latest, null)
 	}
 
 	async function recordAttendance(sessionId, studentId, input) {
@@ -270,6 +253,7 @@ export default function App() {
 	}
 
 	function navigate(nextView) {
+		setAssessmentSession(null)
 		setView(nextView)
 		setSelectedCohortId(null)
 	}
@@ -292,14 +276,13 @@ export default function App() {
 		>
 			{view === 'dashboard' && <DashboardScreen snapshot={snapshot} user={currentUser} onNavigate={navigate} onOpenCohort={(id) => { setSelectedCohortId(id); setView('cohort-detail') }} onOpenSessions={openCohortSessions} />}
 			{view === 'cohorts' && <CohortBoard cohorts={visibleCohorts} branches={visibleBranches} users={snapshot.users} isSuperAdmin={isSuperAdmin} canCreate={isSuperAdmin || currentUser.application_role === 'BRANCH_ADMIN'} onCreate={() => { setSelectedCohortId(null); setView('cohort-wizard') }} onOpen={(id) => { setSelectedCohortId(id); setView('cohort-detail') }} />}
-			{view === 'cohort-wizard' && <CohortWizard cohort={selectedCohort} branches={visibleBranches} users={snapshot.users} curricula={visibleCurricula} curriculumVersions={visibleCurriculumVersions} user={currentUser} busy={busy} onCancel={() => setView(selectedCohort ? 'cohort-detail' : 'cohorts')} onSave={saveCohort} />}
+			{view === 'cohort-wizard' && <CohortWizard cohort={selectedCohort} branches={visibleBranches} users={snapshot.users} user={currentUser} busy={busy} onCancel={() => setView(selectedCohort ? 'cohort-detail' : 'cohorts')} onSave={saveCohort} />}
 			{view === 'cohort-detail' && selectedCohort && <CohortDetail cohort={selectedCohort} branches={visibleBranches} users={snapshot.users} user={currentUser} busy={busy} onBack={() => setView('cohorts')} onEdit={() => setView('cohort-wizard')} onSessions={() => setView('sessions')} onSave={updateCohort} onAddStudent={(cohortId, studentId) => mutate(() => api.addStudent(cohortId, studentId, currentUser), 'Student enrolled.')} onRemoveStudent={(cohortId, studentId) => mutate(() => api.removeStudent(cohortId, studentId, currentUser), 'Student removed.')} />}
-			{view === 'sessions' && selectedCohort && <SessionManager cohort={selectedCohort} sessions={snapshot.sessions.filter((session) => session.cohort === selectedCohort.id)} users={snapshot.users} branches={visibleBranches} attendance={snapshot.attendance} attendanceReport={snapshot.attendanceReports.find((report) => report.cohort.id === selectedCohort.id)} currentUser={currentUser} busy={busy} onBack={() => setView('cohort-detail')} onSaveSession={saveSession} onRecordAttendance={recordAttendance} />}
-			{view === 'assessments' && (currentUser.application_role === 'STUDENT' ? <StudentAssessments snapshot={snapshot} user={currentUser} busy={busy} onAction={assessmentAction} onRefresh={refreshAssessment} /> : <AssessmentManager snapshot={snapshot} user={currentUser} busy={busy} onAction={assessmentAction} />)}
+			{view === 'sessions' && selectedCohort && <SessionManager cohort={selectedCohort} sessions={snapshot.sessions.filter((session) => session.cohort === selectedCohort.id)} assessments={snapshot.assessments} users={snapshot.users} branches={visibleBranches} attendance={snapshot.attendance} attendanceReport={snapshot.attendanceReports.find((report) => report.cohort.id === selectedCohort.id)} currentUser={currentUser} busy={busy} onBack={() => setView('cohort-detail')} onSaveSession={saveSession} onRecordAttendance={recordAttendance} onSaveAssignment={saveSessionAssignment} onCreateAssessment={(sessionId) => { setAssessmentSession({ cohort: selectedCohort.id, session: sessionId }); setView('assessments') }} />}
+			{view === 'assessments' && (currentUser.application_role === 'STUDENT' ? <StudentAssessments snapshot={snapshot} user={currentUser} busy={busy} onAction={assessmentAction} onRefresh={refreshAssessment} /> : <AssessmentManager snapshot={snapshot} user={currentUser} busy={busy} onAction={assessmentAction} initialAssessment={assessmentSession} />)}
 			{view === 'results' && currentUser.application_role !== 'STUDENT' && <ResultsManager snapshot={snapshot} user={currentUser} cohorts={visibleCohorts} busy={busy} onSaveRequirements={saveGraduationRequirements} onFinalize={finalizeGraduationResults} onUploadCertificate={uploadCertificate} />}
 			{view === 'certificates' && currentUser.application_role === 'STUDENT' && <StudentCertificateScreen certificates={snapshot.certificates} />}
 			{view === 'users' && <UserManager users={snapshot.users} branches={visibleBranches} currentUser={currentUser} busy={busy} onSave={saveUser} />}
-			{view === 'curricula' && <CurriculumManager curricula={visibleCurricula} versions={visibleCurriculumVersions} branches={visibleBranches} user={currentUser} busy={busy} onCreate={createCurriculum} onUpdate={saveCurriculum} onCreateVersion={createCurriculumVersion} onSaveVersion={saveCurriculumVersion} onPublish={publishCurriculumVersion} />}
 			{view === 'branches' && isSuperAdmin && <BranchManager branches={snapshot.branches} users={snapshot.users} cohorts={snapshot.cohorts} busy={busy} onSave={saveBranch} />}
 			{view === 'security' && isSuperAdmin && <AccountSecurity busy={busy} onChangePassword={changePassword} />}
 			{view === 'branch-info' && !isSuperAdmin && <BranchInfo branch={currentBranch} users={snapshot.users} cohorts={visibleCohorts} />}

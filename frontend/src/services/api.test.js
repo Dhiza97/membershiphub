@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict'
 import { afterEach, test } from 'node:test'
+import { createElement } from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
+import { createServer } from 'vite'
 import { api } from './api.js'
 import viteConfig from '../../vite.config.js'
 
@@ -19,6 +22,30 @@ test('development proxy preserves the browser host for CSRF origin checks', () =
   assert.equal(viteConfig.server.proxy['/api'].changeOrigin, false)
 })
 
+test('student dashboard shows all upcoming sessions and its empty state', async () => {
+  const server = await createServer({ server: { middlewareMode: true }, appType: 'custom' })
+  try {
+    const { DashboardScreen } = await server.ssrLoadModule('/src/pages/DashboardScreens.jsx')
+    const snapshot = {
+      sessions: Array.from({ length: 6 }, (_, index) => ({
+        id: index + 1, title: `Session ${index + 1}`, cohort_name: 'Foundations',
+        date: '2026-12-01', start_time: '18:00:00', end_time: '19:30:00', timezone: 'Africa/Accra',
+      })),
+      assessments: [], assignments: [], certificates: [],
+    }
+    const props = { snapshot, user: { application_role: 'STUDENT', username: 'student' } }
+    const populated = renderToStaticMarkup(createElement(DashboardScreen, props))
+    assert.match(populated, /Upcoming sessions/)
+    assert.match(populated, /Session 6/)
+    assert.match(populated, /Africa\/Accra/)
+    assert.match(populated, /18:00–19:30/)
+    const empty = renderToStaticMarkup(createElement(DashboardScreen, { ...props, snapshot: { ...snapshot, sessions: [] } }))
+    assert.match(empty, /No upcoming sessions are scheduled/)
+  } finally {
+    await server.close()
+  }
+})
+
 test('sign in uses CSRF and loads only the student endpoints', async () => {
   const calls = []
   globalThis.document = { cookie: 'csrftoken=test-token' }
@@ -28,6 +55,8 @@ test('sign in uses CSRF and loads only the student endpoints', async () => {
     if (path === '/api/accounts/login/') return json({})
     if (path === '/api/accounts/me/') return json({ id: 7, username: 'student', application_role: 'STUDENT', branch: { id: 2, name: 'Branch' } })
     if (path === '/api/student/certificates/') return json([])
+    if (path === '/api/student/assignments/') return json([{ id: 1, title: 'Reflection' }])
+    if (path === '/api/student/sessions/') return json([{ id: 2, title: 'Welcome session', cohort_name: 'Foundations' }])
     if (path === '/api/student/assessments/') return json([{ id: 3, question_count: 1, attempt_details: [{ id: 4, assessment: 3, current_question_position: 0, current_question_deadline_at: null, status: 'IN_PROGRESS', question: { id: 9, question_type_snapshot: 'SINGLE', options: [] }, answers: [] }] }])
     throw new Error(`Unexpected request: ${path}`)
   }
@@ -35,6 +64,8 @@ test('sign in uses CSRF and loads only the student endpoints', async () => {
   assert.equal(result.currentUser.branch, 2)
   assert.equal(result.attempts[0].student, 7)
   assert.equal(result.attempts[0].question.question_type, 'SINGLE')
+  assert.deepEqual(result.assignments, [{ id: 1, title: 'Reflection' }])
+  assert.deepEqual(result.sessions, [{ id: 2, title: 'Welcome session', cohort_name: 'Foundations' }])
   assert.equal(calls.find((call) => call.path === '/api/accounts/login/').headers['X-CSRFToken'], 'test-token')
   assert.equal(calls.some((call) => call.path === '/api/cohorts/'), false)
 })

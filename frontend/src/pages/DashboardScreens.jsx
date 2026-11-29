@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import {
   ArrowRight,
+  BookOpen,
   Building2,
   CalendarDays,
   CheckCircle2,
@@ -22,13 +23,8 @@ function formatDate(value, options = { weekday: 'short', month: 'short', day: 'n
   return new Intl.DateTimeFormat('en', options).format(new Date(`${value}T12:00:00`))
 }
 
-function inScopeAssessment(assessment, cohort, snapshot) {
-  return assessment.cohort === cohort.id || (
-    assessment.curriculum_topic && snapshot.curriculumVersions.some((version) => (
-      version.id === cohort.curriculum_version
-      && version.topics.some((topic) => String(topic.id) === String(assessment.curriculum_topic))
-    ))
-  )
+function inScopeAssessment(assessment, cohort) {
+  return assessment.cohort === cohort.id
 }
 
 function getAttendanceSummary(snapshot, cohortIds, studentId = null) {
@@ -102,15 +98,15 @@ function CohortRows({ cohorts, query, statusFilter, onOpen }) {
   </div>
 }
 
-function SessionRows({ sessions, query, onOpenSessions, canRecord = false }) {
+function SessionRows({ sessions, query, onOpenSessions, canRecord = false, limit = 5 }) {
   const normalizedQuery = query.trim().toLowerCase()
-  const rows = sessions.filter((session) => `${session.title} ${session.cohort_name}`.toLowerCase().includes(normalizedQuery)).slice(0, 5)
+  const rows = sessions.filter((session) => `${session.title} ${session.cohort_name}`.toLowerCase().includes(normalizedQuery)).slice(0, limit ?? undefined)
   if (!rows.length) return <EmptyLine>No upcoming sessions are scheduled.</EmptyLine>
   return <div className="divide-y divide-hub-line border-y border-hub-line bg-white">
     {rows.map((session) => <div key={session.id} className="flex flex-wrap items-center justify-between gap-3 px-3 py-3">
       <div className="flex min-w-0 items-start gap-3">
         <CalendarDays className="mt-0.5 shrink-0 text-hub-purple" size={17} aria-hidden="true" />
-        <div className="min-w-0"><p className="truncate text-sm font-semibold">{session.title}</p><p className="mt-1 text-xs text-hub-muted">{formatDate(session.date)} · {session.start_time} · {session.cohort_name}</p></div>
+        <div className="min-w-0"><p className="wrap-break-word text-sm font-semibold">{session.title}</p><p className="mt-1 text-xs text-hub-muted">{formatDate(session.date)} · {session.start_time.slice(0, 5)}{session.end_time ? `–${session.end_time.slice(0, 5)}` : ''} · {session.cohort_name}{session.timezone ? ` · ${session.timezone}` : ''}</p></div>
       </div>
       {canRecord && <button type="button" className={secondary} onClick={() => onOpenSessions(session.cohort)}>Record attendance</button>}
     </div>)}
@@ -201,8 +197,14 @@ export function DashboardScreen({ snapshot, user, onNavigate, onOpenCohort, onOp
   if (role === 'SUPER_ADMIN') return <SuperAdminDashboard snapshot={snapshot} user={user} onNavigate={onNavigate} onOpenCohort={onOpenCohort} onOpenSessions={onOpenSessions} />
   if (role === 'STUDENT') return <div className="space-y-7">
     <header className="border-b border-hub-line pb-5"><h1 className="text-2xl font-semibold">My learning dashboard</h1><p className="mt-1 text-sm text-hub-muted">{displayName(user)}</p></header>
-    <MetricStrip metrics={[{ label: 'Assessments', value: snapshot.assessments.length }, { label: 'Certificates', value: snapshot.certificates.length }]} />
+    <MetricStrip metrics={[{ label: 'Upcoming sessions', value: snapshot.sessions.length }, { label: 'Assessments', value: snapshot.assessments.length }, { label: 'Certificates', value: snapshot.certificates.length }]} />
     <div className="grid gap-8 xl:grid-cols-2">
+      <Section title="Upcoming sessions" icon={CalendarDays}>
+        <SessionRows sessions={snapshot.sessions} query="" limit={null} />
+      </Section>
+      <Section title="My assignments" icon={BookOpen}>
+        {snapshot.assignments.length ? <div className="divide-y divide-hub-line border-y border-hub-line bg-white">{snapshot.assignments.map((assignment) => <article key={assignment.id} className="px-3 py-4"><h3 className="text-sm font-semibold">{assignment.title}</h3><p className="mt-1 text-xs text-hub-muted">{assignment.cohort_name} · {assignment.session_title}</p>{assignment.due_date && <p className="mt-1 text-xs text-hub-muted">Due {formatDate(assignment.due_date, { month: 'short', day: 'numeric', year: 'numeric' })}</p>}{assignment.instructions && <p className="mt-2 whitespace-pre-wrap text-sm leading-5">{assignment.instructions}</p>}</article>)}</div> : <EmptyLine>No assignments are available yet.</EmptyLine>}
+      </Section>
       <Section title="My assessments" icon={ClipboardList} action={<button type="button" className={secondary} onClick={() => onNavigate('assessments')}>View assessments <ArrowRight size={14} /></button>}>
         {snapshot.assessments.length ? <div className="divide-y divide-hub-line border-y border-hub-line bg-white">{snapshot.assessments.map((assessment) => <div key={assessment.id} className="px-3 py-3"><p className="text-sm font-semibold">{assessment.title}</p><p className="mt-1 text-xs text-hub-muted">{assessment.my_attempts} of {assessment.attempt_limit} attempts used</p></div>)}</div> : <EmptyLine>No assessments are available yet.</EmptyLine>}
       </Section>

@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Archive, BadgeCheck, ClipboardCheck, Download, ExternalLink, Settings2 } from 'lucide-react'
 import { calculateGraduationReport } from '../services/api.js'
 import { downloadCertificatePdf } from '../services/certificatePdf.js'
@@ -14,7 +14,13 @@ function percent(value) {
 }
 
 export function ResultsManager({ snapshot, user, cohorts, busy, onSaveRequirements, onFinalize, onIssueCertificates }) {
-  const [cohortId, setCohortId] = useState(cohorts[0]?.id ?? '')
+  const cohortKey = `membershiphub-results-cohort-${user.id}`
+  const [cohortId, setCohortId] = useState(() => {
+    try { return Number(window.sessionStorage.getItem(cohortKey)) || cohorts[0]?.id || '' } catch { return cohorts[0]?.id ?? '' }
+  })
+  useEffect(() => {
+    try { window.sessionStorage.setItem(cohortKey, String(cohortId)) } catch { return }
+  }, [cohortId, cohortKey])
   const cohort = cohorts.find((item) => item.id === Number(cohortId))
   return <section className="space-y-5">
     <div className="flex flex-wrap items-end justify-between gap-4 border-b border-hub-line pb-5">
@@ -26,9 +32,20 @@ export function ResultsManager({ snapshot, user, cohorts, busy, onSaveRequiremen
 }
 
 function CohortResults({ snapshot, cohort, user, busy, onSaveRequirements, onFinalize, onIssueCertificates }) {
-  const [tab, setTab] = useState('live')
+  const resultsKey = `membershiphub-results-${user.id}-${cohort.id}`
+  const [tab, setTab] = useState(() => {
+    try { return window.sessionStorage.getItem(`${resultsKey}-tab`) === 'history' ? 'history' : 'live' } catch { return 'live' }
+  })
   const [editing, setEditing] = useState(false)
-  const [selectedSnapshot, setSelectedSnapshot] = useState(null)
+  const [selectedSnapshot, setSelectedSnapshot] = useState(() => {
+    try { return Number(window.sessionStorage.getItem(`${resultsKey}-snapshot`)) || null } catch { return null }
+  })
+  useEffect(() => {
+    try {
+      window.sessionStorage.setItem(`${resultsKey}-tab`, tab)
+      window.sessionStorage.setItem(`${resultsKey}-snapshot`, String(selectedSnapshot || ''))
+    } catch { return }
+  }, [resultsKey, tab, selectedSnapshot])
   const [error, setError] = useState('')
   const [studentQuery, setStudentQuery] = useState('')
   const [eligibilityFilter, setEligibilityFilter] = useState('ALL')
@@ -51,7 +68,7 @@ function CohortResults({ snapshot, cohort, user, busy, onSaveRequirements, onFin
     }),
   } : null
   const isAvailable = (assessment) => assessment.status === 'PUBLISHED' && assessment.branch === cohort.branch && (
-    assessment.cohort === cohort.id || (assessment.curriculum_topic && snapshot.curriculumVersions.some((version) => version.id === cohort.curriculum_version && version.topics.some((topic) => String(topic.id) === String(assessment.curriculum_topic))))
+    assessment.cohort === cohort.id
   )
   const availableAssessments = snapshot.assessments.filter((assessment) => isAvailable(assessment) || requirements?.required_assessments.includes(assessment.id)).map((assessment) => isAvailable(assessment) ? assessment : { ...assessment, title: `${assessment.title} (no longer assigned)` })
 
