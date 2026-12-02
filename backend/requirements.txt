@@ -4,3 +4,5 @@ psycopg==3.3.9
 psycopg-binary==3.3.9
 python-dotenv==1.2.4
 reportlab==5.1.2
+cryptography==45.0.7
+pywebpush==2.0.3

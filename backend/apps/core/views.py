@@ -6,6 +6,7 @@ from decimal import Decimal
 from io import BytesIO
 
 from django.http import FileResponse
+from django.conf import settings
 from django.db import transaction
 from django.db.models import BooleanField, Case, Q, QuerySet, Value, When
 from django.shortcuts import get_object_or_404
@@ -42,6 +43,9 @@ from .models import (
     GraduationRequirements,
     GraduationResultSnapshot,
     LearningMaterial,
+    Notification,
+    NotificationPreferences,
+    PushSubscription,
     Question,
     QuestionBank,
     QuestionOption,
@@ -49,6 +53,7 @@ from .models import (
     SessionAssignment,
 )
 from .certificates import render_certificate_pdf
+from .notifications import deliver_push
 from .serializers import (
     AttendanceCreateSerializer,
     AttendanceSerializer,
@@ -66,6 +71,10 @@ from .serializers import (
     CurriculumAssignmentSerializer,
     CurriculumSerializer,
     CurriculumTopicSerializer,
+    NotificationMessageSerializer,
+    NotificationPreferencesSerializer,
+    NotificationSerializer,
+    PushSubscriptionSerializer,
     CurriculumVersionDetailSerializer,
     CurriculumVersionDraftSerializer,
     CurriculumVersionSummarySerializer,
@@ -570,6 +579,92 @@ class CurriculumVersionPublishView(CurriculumScopeMixin, APIView):
         version.status = CurriculumVersion.Status.PUBLISHED
         version.save()
         return Response(CurriculumVersionDetailSerializer(version).data)
+
+
+class NotificationListView(APIView):
+    permission_classes = (IsAuthenticated,)
+
+    def get(self, request):
+        notifications = Notification.objects.filter(recipient=request.user).select_related("cohort")
+        return Response(NotificationSerializer(notifications, many=True).data)
+
+
+class NotificationReadView(APIView):
+    permission_classes = (IsAuthenticated,)
+
+    def post(self, request, notification_id):
+        notification = get_object_or_404(Notification.objects.select_related("cohort"), pk=notification_id, recipient=request.user)
+        if notification.read_at is None:
+            notification.read_at = timezone.now()
+            notification.save(update_fields=("read_at",))
+        return Response(NotificationSerializer(notification).data)
+
+
+class NotificationSettingsView(APIView):
+    permission_classes = (IsAuthenticated,)
+
+    def get_preferences(self, request):
+        return NotificationPreferences.objects.get_or_create(user=request.user)[0]
+
+    def get(self, request):
+        preferences = self.get_preferences(request)
+        return Response({
+            **NotificationPreferencesSerializer(preferences).data,
+            "push_configured": bool(settings.WEB_PUSH_PUBLIC_KEY and settings.WEB_PUSH_PRIVATE_KEY and settings.WEB_PUSH_SUBJECT),
+            "vapid_public_key": settings.WEB_PUSH_PUBLIC_KEY,
+        })
+
+    def patch(self, request):
+        preferences = self.get_preferences(request)
+        serializer = NotificationPreferencesSerializer(preferences, data=request.data, partial=True)
+        serializer.is_valid(raise_exception=True)
+        if serializer.validated_data.get("push_enabled") and not PushSubscription.objects.filter(user=request.user).exists():
+            raise ValidationError({"push_enabled": "Enable browser notifications on this device first."})
+        serializer.save()
+        return Response(serializer.data)
+
+
+class PushSubscriptionView(APIView):
+    permission_classes = (IsAuthenticated,)
+
+    def post(self, request):
+        serializer = PushSubscriptionSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        if not (settings.WEB_PUSH_PUBLIC_KEY and settings.WEB_PUSH_PRIVATE_KEY and settings.WEB_PUSH_SUBJECT):
+            raise ValidationError({"detail": "Browser push is not configured on the server."})
+        data = serializer.validated_data
+        PushSubscription.objects.update_or_create(
+            endpoint=data["endpoint"],
+            defaults={"user": request.user, "p256dh": data["keys"]["p256dh"], "auth": data["keys"]["auth"]},
+        )
+        preferences, _ = NotificationPreferences.objects.get_or_create(user=request.user)
+        preferences.push_enabled = True
+        preferences.save(update_fields=("push_enabled",))
+        return Response({"detail": "Browser notifications enabled."}, status=201)
+
+    def delete(self, request):
+        endpoint = request.data.get("endpoint")
+        if not isinstance(endpoint, str):
+            raise ValidationError({"endpoint": "Provide the subscription endpoint."})
+        PushSubscription.objects.filter(user=request.user, endpoint=endpoint).delete()
+        return Response(status=204)
+
+
+class CohortNotificationCreateView(CohortScopeMixin, APIView):
+    permission_classes = (IsAuthenticated, IsSessionOperator)
+
+    def post(self, request, cohort_id):
+        cohort = self.get_cohort()
+        serializer = NotificationMessageSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        recipients = list(Enrollment.objects.filter(cohort=cohort, student__is_active=True).exclude(student__notification_preferences__messages_enabled=False).values_list("student_id", flat=True))
+        notifications = Notification.objects.bulk_create([
+            Notification(recipient_id=recipient_id, cohort=cohort, **serializer.validated_data)
+            for recipient_id in recipients
+        ])
+        for notification in notifications:
+            transaction.on_commit(lambda notification_id=notification.pk: deliver_push(notification_id))
+        return Response({"recipients": len(recipients)}, status=201)
 
 
 class SessionScopeMixin(CohortScopeMixin):

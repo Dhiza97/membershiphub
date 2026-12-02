@@ -1,14 +1,20 @@
 from datetime import date, datetime, time, timedelta
 from decimal import Decimal
+from io import StringIO
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 from typing import cast
 from unittest.mock import patch
 
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.core.files.uploadedfile import SimpleUploadedFile
+from django.core.management import call_command, CommandError
 from django.db import IntegrityError, transaction
-from django.test import Client, TestCase
+from django.test import Client, TestCase, override_settings
 from django.utils import timezone
 from rest_framework.test import APITestCase
+from pywebpush import WebPushException
 
 from apps.accounts.models import User
 
@@ -27,6 +33,7 @@ from .models import (
     CurriculumTopic,
     CurriculumVersion,
     Enrollment,
+    PushSubscription,
     Session,
     Attendance,
     GraduationRequirements,
@@ -1288,6 +1295,145 @@ class SessionAttendanceAPITests(APITestCase):
         response = self.client.get(f"/api/cohorts/{self.other_cohort.pk}/sessions/")
 
         self.assertEqual(response.status_code, 404)
+
+    def test_cohort_notifications_are_limited_to_enrolled_students(self):
+        self.client.force_login(self.other_instructor)
+        forbidden = self.client.post(
+            f"/api/cohorts/{self.cohort.pk}/notifications/",
+            {"title": "Class update", "message": "The venue has changed."},
+            format="json",
+        )
+        self.assertEqual(forbidden.status_code, 404)
+
+        self.client.force_login(self.instructor)
+        sent = self.client.post(
+            f"/api/cohorts/{self.cohort.pk}/notifications/",
+            {"title": "Class update", "message": "The venue has changed."},
+            format="json",
+        )
+        self.assertEqual(sent.status_code, 201)
+        self.assertEqual(sent.json()["recipients"], 1)
+
+        self.client.force_login(self.student)
+        inbox = self.client.get("/api/notifications/")
+        self.assertEqual(inbox.status_code, 200)
+        self.assertEqual([item["title"] for item in inbox.json()], ["Class update"])
+
+        self.client.force_login(self.other_student)
+        self.assertEqual(self.client.get("/api/notifications/").json(), [])
+
+    def test_notification_preferences_and_read_state_are_private(self):
+        self.client.force_login(self.student)
+        preferences = self.client.patch("/api/notifications/settings/", {"messages_enabled": False}, format="json")
+        self.assertEqual(preferences.status_code, 200)
+        self.client.force_login(self.instructor)
+        sent = self.client.post(f"/api/cohorts/{self.cohort.pk}/notifications/", {
+            "title": "Class update", "message": "New venue."
+        }, format="json")
+        self.assertEqual(sent.json()["recipients"], 0)
+        self.client.force_login(self.student)
+        self.assertEqual(self.client.get("/api/notifications/").json(), [])
+        self.client.patch("/api/notifications/settings/", {"messages_enabled": True}, format="json")
+        self.client.force_login(self.instructor)
+        self.client.post(f"/api/cohorts/{self.cohort.pk}/notifications/", {
+            "title": "Class update", "message": "New venue."
+        }, format="json")
+        self.client.force_login(self.student)
+        notification = self.client.get("/api/notifications/").json()[0]
+        self.client.force_login(self.other_student)
+        self.assertEqual(self.client.post(f"/api/notifications/{notification['id']}/read/").status_code, 404)
+        self.client.force_login(self.student)
+        marked = self.client.post(f"/api/notifications/{notification['id']}/read/")
+        self.assertEqual(marked.status_code, 200)
+        self.assertIsNotNone(marked.json()["read_at"])
+
+    def test_push_subscription_rejects_non_push_endpoints(self):
+        self.client.force_login(self.student)
+        response = self.client.post("/api/notifications/subscriptions/", {
+            "endpoint": "https://127.0.0.1/admin/", "keys": {"p256dh": "key", "auth": "key"},
+        }, format="json")
+        self.assertEqual(response.status_code, 400)
+
+    def test_vapid_key_generation_does_not_overwrite_private_key(self):
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "vapid.pem"
+            output = StringIO()
+            call_command("generate_web_push_keys", str(path), stdout=output)
+            original = path.read_bytes()
+            self.assertIn(b"PRIVATE KEY", original)
+            self.assertIn("WEB_PUSH_PUBLIC_KEY=", output.getvalue())
+            with self.assertRaises(CommandError):
+                call_command("generate_web_push_keys", str(path), stdout=StringIO())
+            self.assertEqual(path.read_bytes(), original)
+
+    @override_settings(WEB_PUSH_PUBLIC_KEY="public", WEB_PUSH_PRIVATE_KEY="private", WEB_PUSH_SUBJECT="mailto:admin@example.com")
+    def test_browser_push_is_sent_only_after_opt_in(self):
+        self.client.force_login(self.student)
+        subscribed = self.client.post("/api/notifications/subscriptions/", {
+            "endpoint": "https://fcm.googleapis.com/fcm/send/test",
+            "keys": {"p256dh": "public-key", "auth": "auth-key"},
+        }, format="json")
+        self.assertEqual(subscribed.status_code, 201)
+        self.assertTrue(PushSubscription.objects.filter(user=self.student).exists())
+        self.client.force_login(self.instructor)
+        with patch("apps.core.notifications.webpush") as send_push:
+            with self.captureOnCommitCallbacks(execute=True):
+                response = self.client.post(f"/api/cohorts/{self.cohort.pk}/notifications/", {
+                    "title": "Private update", "message": "Confidential details"
+                }, format="json")
+            self.assertEqual(response.status_code, 201)
+            send_push.assert_called_once()
+            self.assertNotIn("Confidential details", send_push.call_args.kwargs["data"])
+
+        self.client.force_login(self.student)
+        self.client.patch("/api/notifications/settings/", {"push_enabled": False}, format="json")
+        self.client.force_login(self.instructor)
+        with patch("apps.core.notifications.webpush") as send_push:
+            with self.captureOnCommitCallbacks(execute=True):
+                self.client.post(f"/api/cohorts/{self.cohort.pk}/notifications/", {
+                    "title": "Another update", "message": "Details"
+                }, format="json")
+            send_push.assert_not_called()
+
+    @override_settings(WEB_PUSH_PUBLIC_KEY="public", WEB_PUSH_PRIVATE_KEY="private", WEB_PUSH_SUBJECT="mailto:admin@example.com")
+    def test_expired_push_subscription_is_removed_without_losing_inbox_message(self):
+        self.client.force_login(self.student)
+        self.client.post("/api/notifications/subscriptions/", {
+            "endpoint": "https://fcm.googleapis.com/fcm/send/expired",
+            "keys": {"p256dh": "public-key", "auth": "auth-key"},
+        }, format="json")
+        self.client.force_login(self.instructor)
+        with patch("apps.core.notifications.webpush", side_effect=WebPushException("expired", response=SimpleNamespace(status_code=410))):
+            with self.captureOnCommitCallbacks(execute=True):
+                response = self.client.post(f"/api/cohorts/{self.cohort.pk}/notifications/", {
+                    "title": "Update", "message": "Check the inbox."
+                }, format="json")
+        self.assertEqual(response.status_code, 201)
+        self.assertFalse(PushSubscription.objects.filter(user=self.student).exists())
+        self.client.force_login(self.student)
+        self.assertEqual([item["title"] for item in self.client.get("/api/notifications/").json()], ["Update"])
+
+    def test_session_reminders_are_deduplicated_and_respect_opt_out(self):
+        today = timezone.localdate()
+        now = timezone.make_aware(datetime.combine(today, time(12)))
+        session = self.create_session(title="Upcoming class", date=today + timedelta(days=1), start_time=time(10), end_time=time(11))
+        self.create_session(title="Too far away", date=today + timedelta(days=2))
+        self.create_session(title="Cancelled", status=Session.Status.CANCELLED)
+        Enrollment.objects.create(cohort=self.cohort, student=self.other_student)
+        self.client.force_login(self.other_student)
+        self.client.patch("/api/notifications/settings/", {"reminders_enabled": False}, format="json")
+
+        with patch("apps.core.management.commands.send_session_reminders.timezone.now", return_value=now):
+            call_command("send_session_reminders")
+            call_command("send_session_reminders")
+
+        self.client.force_login(self.student)
+        inbox = self.client.get("/api/notifications/").json()
+        self.assertEqual(len(inbox), 1)
+        self.assertEqual(inbox[0]["kind"], "REMINDER")
+        self.assertEqual(inbox[0]["session"], session.pk)
+        self.client.force_login(self.other_student)
+        self.assertEqual(self.client.get("/api/notifications/").json(), [])
 
     def test_student_upcoming_sessions_are_scoped_and_exclude_private_notes(self):
         today = timezone.localdate()

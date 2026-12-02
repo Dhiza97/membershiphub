@@ -7,6 +7,7 @@ from .views import (
     CohortEnrollmentDeleteView,
     CohortEnrollmentListCreateView,
     CohortListCreateView,
+    CohortNotificationCreateView,
     CurriculumAssignmentDetailView,
     CurriculumAssignmentListCreateView,
     CurriculumDetailView,
@@ -46,6 +47,10 @@ from .views import (
     StudentCurriculumListView,
     StudentCertificateListView,
     StudentPerformanceView,
+    NotificationListView,
+    NotificationReadView,
+    NotificationSettingsView,
+    PushSubscriptionView,
 )
 
 
@@ -55,6 +60,11 @@ urlpatterns = [
     path("branches/<int:pk>/", BranchDetailView.as_view(), name="branch-detail"),
     path("cohorts/", CohortListCreateView.as_view(), name="cohort-list-create"),
     path("cohorts/<int:pk>/", CohortDetailView.as_view(), name="cohort-detail"),
+    path("cohorts/<int:cohort_id>/notifications/", CohortNotificationCreateView.as_view(), name="cohort-notification-create"),
+    path("notifications/", NotificationListView.as_view(), name="notification-list"),
+    path("notifications/settings/", NotificationSettingsView.as_view(), name="notification-settings"),
+    path("notifications/subscriptions/", PushSubscriptionView.as_view(), name="notification-subscriptions"),
+    path("notifications/<int:notification_id>/read/", NotificationReadView.as_view(), name="notification-read"),
     path(
         "cohorts/<int:cohort_id>/enrollments/",
         CohortEnrollmentListCreateView.as_view(),

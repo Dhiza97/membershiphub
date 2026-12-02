@@ -608,6 +608,42 @@ class SessionAssignment(models.Model):
         ordering = ("created_at", "pk")
 
 
+class NotificationPreferences(models.Model):
+    user = models.OneToOneField("accounts.User", on_delete=models.CASCADE, related_name="notification_preferences")
+    messages_enabled = models.BooleanField(default=True)
+    reminders_enabled = models.BooleanField(default=True)
+    push_enabled = models.BooleanField(default=False)
+
+
+class PushSubscription(models.Model):
+    user = models.ForeignKey("accounts.User", on_delete=models.CASCADE, related_name="push_subscriptions")
+    endpoint = models.URLField(max_length=2048, unique=True)
+    p256dh = models.CharField(max_length=255)
+    auth = models.CharField(max_length=255)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+
+class Notification(models.Model):
+    class Kind(models.TextChoices):
+        MESSAGE = "MESSAGE", "Message"
+        REMINDER = "REMINDER", "Session reminder"
+
+    recipient = models.ForeignKey("accounts.User", on_delete=models.CASCADE, related_name="notifications")
+    cohort = models.ForeignKey(Cohort, on_delete=models.CASCADE, related_name="notifications")
+    session = models.ForeignKey(Session, on_delete=models.CASCADE, null=True, blank=True, related_name="notifications")
+    kind = models.CharField(max_length=12, choices=Kind.choices, default=Kind.MESSAGE)
+    title = models.CharField(max_length=180)
+    message = models.TextField()
+    created_at = models.DateTimeField(auto_now_add=True)
+    read_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        ordering = ("-created_at", "-pk")
+        constraints = [
+            models.UniqueConstraint(fields=("recipient", "session", "kind"), condition=models.Q(session__isnull=False), name="unique_session_notification_per_recipient"),
+        ]
+
+
 class Attendance(models.Model):
     class Status(models.TextChoices):
         PRESENT = "PRESENT", "Present"

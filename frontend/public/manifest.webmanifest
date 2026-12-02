@@ -1,0 +1,15 @@
+{
+  "id": "/",
+  "name": "MembershipHub",
+  "short_name": "MembershipHub",
+  "description": "Manage membership classes and stay connected with your cohort.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#f5f3f6",
+  "theme_color": "#94007e",
+  "icons": [
+    { "src": "/TCCLogo.png", "sizes": "876x1794", "type": "image/png", "purpose": "any" },
+    { "src": "/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" }
+  ]
+}

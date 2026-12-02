@@ -122,9 +122,25 @@ export const api = {
     return snapshot()
   },
   async signOut() {
+    try {
+      const registration = await navigator.serviceWorker?.getRegistration()
+      const subscription = await registration?.pushManager.getSubscription()
+      if (subscription) {
+        try { await request('notifications/subscriptions/', { method: 'DELETE', body: { endpoint: subscription.endpoint } }) }
+        finally { await subscription.unsubscribe() }
+      }
+    } catch {
+      console.warn('Could not disconnect browser push on sign-out.')
+    }
     await request('accounts/logout/', { method: 'POST' })
     return (lastSnapshot = emptySnapshot())
   },
+  getNotifications() { return request('notifications/') },
+  markNotificationRead(id) { return request(`notifications/${id}/read/`, { method: 'POST' }) },
+  getNotificationSettings() { return request('notifications/settings/') },
+  updateNotificationSettings(input) { return request('notifications/settings/', { method: 'PATCH', body: input }) },
+  subscribeToPush(subscription) { return request('notifications/subscriptions/', { method: 'POST', body: subscription }) },
+  sendCohortNotification(cohort, input) { return request(`cohorts/${cohort}/notifications/`, { method: 'POST', body: input }) },
   saveBranch(input) { return change(input.id ? `branches/${input.id}/` : 'branches/', input.id ? 'PATCH' : 'POST', input) },
   saveUser(input) {
     const body = { ...input }

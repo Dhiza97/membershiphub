@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react'
 import {
 	Building2,
+	Bell,
 	Award,
 	ClipboardList,
 	ChartNoAxesCombined,
@@ -18,11 +19,13 @@ import { AssessmentManager, StudentAssessments } from './pages/AssessmentScreens
 import { ResultsManager } from './pages/ResultsScreens.jsx'
 import { PublicCertificateVerification, StudentCertificateScreen } from './pages/CertificateScreens.jsx'
 import { DashboardScreen } from './pages/DashboardScreens.jsx'
+import { NotificationScreen } from './pages/NotificationScreens.jsx'
 import { api } from './services/api.js'
 
 const NAV_ITEMS = {
 	SUPER_ADMIN: [
 		{ id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
+		{ id: 'notifications', label: 'Notifications', icon: Bell },
 		{ id: 'cohorts', label: 'Cohorts', icon: GraduationCap },
 		{ id: 'assessments', label: 'Assessments', icon: ClipboardList },
 		{ id: 'results', label: 'Results', icon: ChartNoAxesCombined },
@@ -32,6 +35,7 @@ const NAV_ITEMS = {
 	],
 	BRANCH_ADMIN: [
 		{ id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
+		{ id: 'notifications', label: 'Notifications', icon: Bell },
 		{ id: 'cohorts', label: 'Cohorts', icon: GraduationCap },
 		{ id: 'assessments', label: 'Assessments', icon: ClipboardList },
 		{ id: 'results', label: 'Results', icon: ChartNoAxesCombined },
@@ -40,12 +44,14 @@ const NAV_ITEMS = {
 	],
 	INSTRUCTOR: [
 		{ id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
+		{ id: 'notifications', label: 'Notifications', icon: Bell },
 		{ id: 'cohorts', label: 'My cohorts', icon: GraduationCap },
 		{ id: 'assessments', label: 'Assessments', icon: ClipboardList },
 		{ id: 'results', label: 'Results', icon: ChartNoAxesCombined },
 	],
 	STUDENT: [
 		{ id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
+		{ id: 'notifications', label: 'Notifications', icon: Bell },
 		{ id: 'assessments', label: 'My assessments', icon: ClipboardList },
 		{ id: 'certificates', label: 'Certificates', icon: Award },
 	],
@@ -53,6 +59,7 @@ const NAV_ITEMS = {
 
 const PAGE_TITLES = {
 	dashboard: 'Dashboard',
+	notifications: 'Notifications',
 	cohorts: 'Cohort management',
 	'cohort-detail': 'Cohort detail',
 	'cohort-wizard': 'Cohort setup',
@@ -65,6 +72,22 @@ const PAGE_TITLES = {
 	security: 'Account security',
 }
 
+function consumeNotificationRequest() {
+	const url = new URL(window.location.href)
+	let pending = url.searchParams.has('notifications')
+	try {
+		pending ||= window.sessionStorage.getItem('membershiphub-open-notifications') === '1'
+		window.sessionStorage.removeItem('membershiphub-open-notifications')
+	} catch {
+		pending ||= false
+	}
+	if (url.searchParams.has('notifications')) {
+		url.searchParams.delete('notifications')
+		window.history.replaceState(window.history.state, '', url)
+	}
+	return pending
+}
+
 export default function App() {
 	const [snapshot, setSnapshot] = useState(null)
 	const [view, setView] = useState('dashboard')
@@ -72,6 +95,8 @@ export default function App() {
 	const [assessmentSession, setAssessmentSession] = useState(null)
 	const [busy, setBusy] = useState(false)
 	const [notice, setNotice] = useState('')
+	const [notifications, setNotifications] = useState([])
+	const [notificationError, setNotificationError] = useState('')
 	const [loadError, setLoadError] = useState('')
 	const verificationReference = new URLSearchParams(window.location.search).get('verify')
 	const refreshAssessment = useCallback(async () => {
@@ -92,6 +117,7 @@ export default function App() {
 							setView(saved.view)
 							setSelectedCohortId(validCohort ? saved.cohortId : null)
 						}
+						if (data.currentUser && consumeNotificationRequest()) setView('notifications')
 					} catch {
 						window.sessionStorage.removeItem('membershiphub-navigation')
 					}
@@ -103,6 +129,39 @@ export default function App() {
 			})
 		return () => { active = false }
 	}, [])
+
+	useEffect(() => {
+		if (!snapshot?.currentUser?.id) return undefined
+		let active = true
+		async function refresh() {
+			try {
+				const data = await api.getNotifications()
+				if (active) { setNotifications(data); setNotificationError('') }
+			} catch (error) {
+				if (active) setNotificationError(error.message)
+			}
+		}
+		refresh()
+		const interval = window.setInterval(refresh, 30000)
+		window.addEventListener('focus', refresh)
+		return () => { active = false; window.clearInterval(interval); window.removeEventListener('focus', refresh) }
+	}, [snapshot?.currentUser?.id])
+
+	useEffect(() => {
+		if (!navigator.serviceWorker) return undefined
+		function onServiceWorkerMessage(event) {
+			if (event.data?.type === 'OPEN_NOTIFICATIONS') {
+				if (snapshot?.currentUser?.id) {
+					setSelectedCohortId(null)
+					setView('notifications')
+				} else {
+					try { window.sessionStorage.setItem('membershiphub-open-notifications', '1') } catch { return }
+				}
+			}
+		}
+		navigator.serviceWorker.addEventListener('message', onServiceWorkerMessage)
+		return () => navigator.serviceWorker.removeEventListener('message', onServiceWorkerMessage)
+	}, [snapshot?.currentUser?.id])
 
 	useEffect(() => {
 		if (!snapshot?.currentUser) return
@@ -141,7 +200,7 @@ export default function App() {
 		try {
 			const data = await api.signIn(credentials)
 			setSnapshot(data)
-			setView('dashboard')
+			setView(consumeNotificationRequest() ? 'notifications' : 'dashboard')
 		} catch (error) {
 			setLoadError(error.message)
 		} finally {
@@ -153,6 +212,7 @@ export default function App() {
 		setBusy(true)
 		try {
 			setSnapshot(await api.signOut())
+			setNotifications([])
 			setView('dashboard')
 			setSelectedCohortId(null)
 		} catch (error) {
@@ -204,6 +264,11 @@ export default function App() {
 
 	async function saveSessionAssignment(cohortId, sessionId, input) {
 		await mutate(() => input.id ? api.updateSessionAssignment(cohortId, sessionId, input.id, input) : api.createSessionAssignment(cohortId, sessionId, input), 'Assignment saved.')
+	}
+
+	async function markNotificationRead(id) {
+		const updated = await api.markNotificationRead(id)
+		setNotifications((current) => current.map((item) => item.id === id ? updated : item))
 	}
 
 	async function saveSession(input) {
@@ -269,15 +334,17 @@ export default function App() {
 			currentBranch={currentBranch}
 			isSuperAdmin={isSuperAdmin}
 			pageTitle={pageTitle}
+			unreadCount={notifications.filter((notification) => !notification.read_at).length}
 			busy={busy}
 			notice={notice}
 			onNavigate={navigate}
 			onSignOut={signOut}
 		>
 			{view === 'dashboard' && <DashboardScreen snapshot={snapshot} user={currentUser} onNavigate={navigate} onOpenCohort={(id) => { setSelectedCohortId(id); setView('cohort-detail') }} onOpenSessions={openCohortSessions} />}
+			{view === 'notifications' && <NotificationScreen notifications={notifications} loadError={notificationError} onMarkRead={markNotificationRead} />}
 			{view === 'cohorts' && <CohortBoard cohorts={visibleCohorts} branches={visibleBranches} users={snapshot.users} isSuperAdmin={isSuperAdmin} canCreate={isSuperAdmin || currentUser.application_role === 'BRANCH_ADMIN'} onCreate={() => { setSelectedCohortId(null); setView('cohort-wizard') }} onOpen={(id) => { setSelectedCohortId(id); setView('cohort-detail') }} />}
 			{view === 'cohort-wizard' && <CohortWizard cohort={selectedCohort} branches={visibleBranches} users={snapshot.users} user={currentUser} busy={busy} onCancel={() => setView(selectedCohort ? 'cohort-detail' : 'cohorts')} onSave={saveCohort} />}
-			{view === 'cohort-detail' && selectedCohort && <CohortDetail cohort={selectedCohort} branches={visibleBranches} users={snapshot.users} user={currentUser} busy={busy} onBack={() => setView('cohorts')} onEdit={() => setView('cohort-wizard')} onSessions={() => setView('sessions')} onSave={updateCohort} onAddStudent={(cohortId, studentId) => mutate(() => api.addStudent(cohortId, studentId, currentUser), 'Student enrolled.')} onRemoveStudent={(cohortId, studentId) => mutate(() => api.removeStudent(cohortId, studentId, currentUser), 'Student removed.')} />}
+			{view === 'cohort-detail' && selectedCohort && <CohortDetail cohort={selectedCohort} branches={visibleBranches} users={snapshot.users} user={currentUser} busy={busy} onBack={() => setView('cohorts')} onEdit={() => setView('cohort-wizard')} onSessions={() => setView('sessions')} onSave={updateCohort} onSendNotification={(input) => api.sendCohortNotification(selectedCohort.id, input)} onAddStudent={(cohortId, studentId) => mutate(() => api.addStudent(cohortId, studentId, currentUser), 'Student enrolled.')} onRemoveStudent={(cohortId, studentId) => mutate(() => api.removeStudent(cohortId, studentId, currentUser), 'Student removed.')} />}
 			{view === 'sessions' && selectedCohort && <SessionManager cohort={selectedCohort} sessions={snapshot.sessions.filter((session) => session.cohort === selectedCohort.id)} assessments={snapshot.assessments} users={snapshot.users} branches={visibleBranches} attendance={snapshot.attendance} attendanceReport={snapshot.attendanceReports.find((report) => report.cohort.id === selectedCohort.id)} currentUser={currentUser} busy={busy} onBack={() => setView('cohort-detail')} onSaveSession={saveSession} onRecordAttendance={recordAttendance} onSaveAssignment={saveSessionAssignment} onCreateAssessment={(sessionId) => { setAssessmentSession({ cohort: selectedCohort.id, session: sessionId }); setView('assessments') }} />}
 			{view === 'assessments' && (currentUser.application_role === 'STUDENT' ? <StudentAssessments snapshot={snapshot} user={currentUser} busy={busy} onAction={assessmentAction} onRefresh={refreshAssessment} /> : <AssessmentManager snapshot={snapshot} user={currentUser} busy={busy} onAction={assessmentAction} initialAssessment={assessmentSession} />)}
 			{view === 'results' && currentUser.application_role !== 'STUDENT' && <ResultsManager snapshot={snapshot} user={currentUser} cohorts={visibleCohorts} busy={busy} onSaveRequirements={saveGraduationRequirements} onFinalize={finalizeGraduationResults} onUploadCertificate={uploadCertificate} />}

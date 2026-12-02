@@ -10,6 +10,7 @@ import {
   Pencil,
   Plus,
   Search,
+  Send,
   Trash2,
 } from 'lucide-react'
 
@@ -459,15 +460,36 @@ function ReviewRow({ label, children }) {
   return <div className="grid gap-1 px-4 py-3 sm:grid-cols-[130px_minmax(0,1fr)] sm:gap-4"><dt className="text-xs font-semibold uppercase text-hub-muted">{label}</dt><dd className="min-w-0 break-words text-sm font-medium">{children}</dd></div>
 }
 
-export function CohortDetail({ cohort, branches, users, user, onBack, onEdit, onSessions, onSave, onAddStudent, onRemoveStudent, busy }) {
+export function CohortDetail({ cohort, branches, users, user, onBack, onEdit, onSessions, onSave, onSendNotification, onAddStudent, onRemoveStudent, busy }) {
   const [nextStatus, setNextStatus] = useState(cohort.status)
   const [studentId, setStudentId] = useState('')
   const [error, setError] = useState('')
+  const [messageResult, setMessageResult] = useState('')
+  const [sendingMessage, setSendingMessage] = useState(false)
   const branch = branches.find((item) => item.id === cohort.branch)
   const instructor = users.find((item) => item.id === cohort.instructor)
   const roster = cohort.students.map((id) => users.find((item) => item.id === id)).filter(Boolean)
   const availableStudents = users.filter((item) => item.application_role === 'STUDENT' && item.branch === cohort.branch && item.is_active && !cohort.students.includes(item.id))
   const canManage = user.application_role === 'SUPER_ADMIN' || user.application_role === 'BRANCH_ADMIN'
+  const canSend = canManage || (user.application_role === 'INSTRUCTOR' && user.id === cohort.instructor)
+
+  async function sendMessage(event) {
+    event.preventDefault()
+    const form = event.currentTarget
+    const values = new FormData(form)
+    setError('')
+    setMessageResult('')
+    setSendingMessage(true)
+    try {
+      const result = await onSendNotification({ title: values.get('title'), message: values.get('message') })
+      setMessageResult(result.recipients ? `Sent to ${result.recipients} student${result.recipients === 1 ? '' : 's'}.` : 'No students received the message.')
+      form.reset()
+    } catch (failure) {
+      setError(failure.message)
+    } finally {
+      setSendingMessage(false)
+    }
+  }
 
   async function updateStatus() {
     setError('')
@@ -532,6 +554,15 @@ export function CohortDetail({ cohort, branches, users, user, onBack, onEdit, on
           <section className="border-y border-hub-line bg-white px-4 py-4">
             <div className="flex flex-wrap items-center justify-between gap-3"><h2 className="text-sm font-semibold">Sessions</h2><button type="button" onClick={onSessions} className="inline-flex min-h-10 items-center gap-2 bg-hub-purple px-3 text-sm font-semibold text-white hover:bg-hub-purple-dark"><Plus size={16} aria-hidden="true" />Create or view sessions</button></div>
           </section>
+
+          {canSend && <section className="space-y-3">
+            <h2 className="text-sm font-semibold">Message students</h2>
+            <form onSubmit={sendMessage} className="space-y-3 border-y border-hub-line bg-white p-4">
+              <label className="block text-sm font-medium">Title<input name="title" required maxLength={180} className="mt-1.5 min-h-10 w-full border border-hub-line px-3 text-sm focus:border-hub-purple focus:outline-none" /></label>
+              <label className="block text-sm font-medium">Message<textarea name="message" required maxLength={4000} rows={3} className="mt-1.5 w-full resize-y border border-hub-line px-3 py-2 text-sm focus:border-hub-purple focus:outline-none" /></label>
+              <div className="flex flex-wrap items-center justify-between gap-3"><p role="status" className="text-xs text-hub-muted">{messageResult}</p><button type="submit" disabled={sendingMessage || busy} className="inline-flex min-h-10 items-center gap-2 bg-hub-ink px-3 text-sm font-semibold text-white disabled:opacity-50"><Send size={15} aria-hidden="true" />Send message</button></div>
+            </form>
+          </section>}
 
           <section>
             <div className="flex flex-wrap items-end justify-between gap-3">

@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict'
 import { afterEach, test } from 'node:test'
+import { readFile } from 'node:fs/promises'
+import { runInNewContext } from 'node:vm'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { createServer } from 'vite'
@@ -107,4 +109,41 @@ test('password changes use the authenticated CSRF-protected endpoint', async () 
   assert.equal(captured.method, 'POST')
   assert.equal(captured.headers['X-CSRFToken'], 'test-token')
   assert.deepEqual(JSON.parse(captured.body), { old_password: 'old-password', new_password: 'new-password' })
+})
+
+test('notification settings and cohort messages use CSRF-protected endpoints', async () => {
+  const calls = []
+  globalThis.document = { cookie: 'csrftoken=test-token' }
+  globalThis.fetch = async (path, options) => {
+    calls.push({ path, ...options })
+    return json(path.includes('/cohorts/') ? { recipients: 2 } : { reminders_enabled: false })
+  }
+  await api.updateNotificationSettings({ reminders_enabled: false })
+  const result = await api.sendCohortNotification(4, { title: 'Update', message: 'New venue' })
+  assert.equal(result.recipients, 2)
+  assert.equal(calls[0].path, '/api/notifications/settings/')
+  assert.equal(calls[0].method, 'PATCH')
+  assert.equal(calls[1].path, '/api/cohorts/4/notifications/')
+  assert.equal(calls[1].headers['X-CSRFToken'], 'test-token')
+  assert.deepEqual(JSON.parse(calls[1].body), { title: 'Update', message: 'New venue' })
+})
+
+test('service worker shows generic push content and does not cache API requests', async () => {
+  const source = await readFile(new URL('../../public/sw.js', import.meta.url), 'utf8')
+  const handlers = {}
+  let shown
+  const worker = {
+    addEventListener(name, callback) { handlers[name] = callback },
+    registration: { async showNotification(title, options) { shown = { title, ...options } } },
+  }
+  runInNewContext(source, { self: worker, URL })
+  let responded = false
+  handlers.fetch({ request: { mode: 'cors', url: 'https://example.test/api/notifications/' }, respondWith() { responded = true } })
+  assert.equal(responded, false)
+  let pending
+  handlers.push({ data: { json: () => ({ body: 'You have a new notification.' }) }, waitUntil(promise) { pending = promise } })
+  await pending
+  assert.equal(shown.title, 'MembershipHub')
+  assert.equal(shown.body, 'You have a new notification.')
+  assert.equal(shown.data.url, '/?notifications=1')
 })

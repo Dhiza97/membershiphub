@@ -75,6 +75,30 @@ Sign in on the frontend using a Django account or a MembershipHub application ac
 
 Branch administrators can create cohorts, enroll students, and add sessions. Each session can contain a staff-only teaching note, assessments, assignments, and attendance records. Students can see published assessments and activated assignments for their enrolled cohorts.
 
-## Current limitations
+## Notifications and PWA
 
-Announcements and notifications are not available because there are currently no backend endpoints for them.
+MembershipHub can be installed from a supported browser. In Notifications, users can read cohort messages and control session reminders and browser notifications. Branch administrators and assigned instructors can send messages to enrolled students from the cohort page. Browser notifications require HTTPS (localhost is supported for development); on iOS, install the app to the Home Screen before enabling notifications.
+
+In-app notifications work without Web Push configuration. To enable browser push, generate a private key once from the `backend` directory:
+
+```sh
+.venv/bin/python manage.py generate_web_push_keys "$HOME/.membershiphub-vapid.pem"
+```
+
+Keep the private key file secret and back it up securely. The command will not overwrite an existing key. Set the printed public key, the absolute path to the private key, and a contact address in `backend/.env`:
+
+```dotenv
+WEB_PUSH_PUBLIC_KEY=the-printed-public-key
+WEB_PUSH_PRIVATE_KEY=/absolute/path/to/.membershiphub-vapid.pem
+WEB_PUSH_SUBJECT=mailto:admin@example.com
+```
+
+Restart Django after changing the environment. Each user must grant notification permission and enable browser notifications on their device. Browser support and operating-system notification settings also apply.
+
+Run the reminder command on the server every five minutes using your deployment scheduler or cron. Replace the paths with your actual backend directory and Python executable:
+
+```cron
+*/5 * * * * cd /absolute/path/to/membershiphub/backend && /absolute/path/to/membershiphub/backend/.venv/bin/python manage.py send_session_reminders
+```
+
+The command creates one reminder per student for a scheduled session starting within 24 hours, using the branch's timezone and each student's preferences. Repeated runs do not duplicate reminders. The scheduler must be running for automatic reminders to be created; Web Push and the in-app inbox do not schedule jobs themselves.

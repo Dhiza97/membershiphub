@@ -1,4 +1,5 @@
 from decimal import Decimal
+from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from django.db import transaction
@@ -20,6 +21,8 @@ from .models import (
     Enrollment,
     GraduationRequirements,
     LearningMaterial,
+    Notification,
+    NotificationPreferences,
     Session,
     SessionAssignment,
     Attendance,
@@ -554,6 +557,44 @@ class EnrollmentCreateSerializer(serializers.ModelSerializer):
             cohort=self.context["cohort"],
             **validated_data,
         )
+
+
+class NotificationSerializer(serializers.ModelSerializer):
+    cohort_name = serializers.CharField(source="cohort.name", read_only=True)
+
+    class Meta:
+        model = Notification
+        fields = ("id", "cohort", "cohort_name", "session", "kind", "title", "message", "created_at", "read_at")
+        read_only_fields = fields
+
+
+class NotificationMessageSerializer(serializers.Serializer):
+    title = serializers.CharField(max_length=180)
+    message = serializers.CharField(max_length=4000)
+
+
+class NotificationPreferencesSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = NotificationPreferences
+        fields = ("messages_enabled", "reminders_enabled", "push_enabled")
+
+
+class PushSubscriptionSerializer(serializers.Serializer):
+    endpoint = serializers.URLField(max_length=2048)
+    keys = serializers.DictField(child=serializers.CharField(max_length=255))
+
+    def validate_endpoint(self, value):
+        parsed = urlsplit(value)
+        host = parsed.hostname or ""
+        allowed = host in {"fcm.googleapis.com", "android.googleapis.com", "updates.push.services.mozilla.com", "web.push.apple.com"} or host.endswith(".push.apple.com")
+        if parsed.scheme != "https" or not allowed or parsed.username or parsed.password or parsed.port not in (None, 443):
+            raise serializers.ValidationError("Choose a supported HTTPS browser push endpoint.")
+        return value
+
+    def validate_keys(self, value):
+        if not value.get("p256dh") or not value.get("auth"):
+            raise serializers.ValidationError("Browser push encryption keys are required.")
+        return value
 
 
 class SessionAssignmentSerializer(serializers.ModelSerializer):
