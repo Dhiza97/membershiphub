@@ -1,7 +1,7 @@
-const cacheName = 'membershiphub-offline-v2'
+const cacheName = 'membershiphub-offline-v3'
 
 self.addEventListener('install', (event) => {
-  event.waitUntil(caches.open(cacheName).then((cache) => cache.addAll(['/offline.html', '/icon.svg', '/TCCLogo.png'])))
+  event.waitUntil(caches.open(cacheName).then((cache) => cache.addAll(['/offline.html', '/icon.svg', '/icon-192.png', '/icon-512.png'])))
 })
 
 self.addEventListener('activate', (event) => {
@@ -18,8 +18,8 @@ self.addEventListener('push', (event) => {
   try { payload = event.data?.json() ?? {} } catch { payload = {} }
   event.waitUntil(self.registration.showNotification('MembershipHub', {
     body: payload.body || 'You have a new notification.',
-    icon: '/TCCLogo.png',
-    badge: '/TCCLogo.png',
+    icon: '/icon-192.png',
+    badge: '/icon-192.png',
     tag: payload.tag,
     data: { url: '/?notifications=1' },
   }))
