@@ -48,7 +48,7 @@ export function AppShell({
 		<div className="min-h-screen bg-[#f5f3f6] text-hub-ink">
 			<div className="lg:grid lg:min-h-screen lg:grid-cols-[236px_minmax(0,1fr)]">
 				<aside className="hidden border-r border-[#ded9e0] bg-white lg:sticky lg:top-0 lg:flex lg:h-screen lg:flex-col lg:self-start lg:overflow-y-auto">
-					<div className="flex h-[76px] items-center gap-3 border-b border-hub-line px-5">
+					<div className="flex h-19 items-center gap-3 border-b border-hub-line px-5">
 						<BrandMark />
 						<span className="text-[15px] font-bold tracking-tight">MembershipHub</span>
 					</div>
@@ -70,7 +70,7 @@ export function AppShell({
 
 				<div className="min-w-0">
 					<header className="sticky top-0 z-20 border-b border-hub-line bg-white">
-						<div className="flex min-h-[68px] items-center justify-between gap-4 px-4 sm:px-6 lg:px-8">
+						<div className="flex min-h-17 items-center justify-between gap-4 px-4 sm:px-6 lg:px-8">
 							<div className="flex min-w-0 items-center gap-2 lg:hidden"><BrandMark /><span className="truncate text-xs font-bold">MembershipHub</span></div>
 							<div className="hidden min-w-0 items-center gap-2 text-xs text-hub-muted lg:flex"><span>{workspace}</span><ChevronRight size={14} aria-hidden="true" /><span className="font-semibold text-hub-ink">{pageTitle}</span></div>
 							<div className="ml-auto flex items-center gap-2 sm:gap-4">
@@ -82,7 +82,7 @@ export function AppShell({
 						</nav>
 					</header>
 
-					<main className="mx-auto min-h-[calc(100vh-118px)] w-full max-w-[1500px] px-4 py-6 sm:px-6 sm:py-8 lg:px-8">
+					<main className="mx-auto min-h-[calc(100vh-118px)] w-full max-w-375 px-4 py-6 sm:px-6 sm:py-8 lg:px-8">
 						{children}
 					</main>
 				</div>
