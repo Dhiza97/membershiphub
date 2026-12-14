@@ -30,29 +30,15 @@ function ErrorMessage({ message }) {
 }
 
 export function AssessmentManager({ snapshot, user, busy, onAction, initialAssessment = null }) {
-  const tabKey = `membershiphub-assessment-tab-${user.id}`;
-  const [tab, setTab] = useState(() => {
-    try { return window.sessionStorage.getItem(tabKey) === "questions" ? "questions" : "assessments"; }
-    catch { return "assessments"; }
-  });
-  const [editingQuestion, setEditingQuestion] = useState(null);
   const [editingAssessment, setEditingAssessment] = useState(initialAssessment);
   const [reviewId, setReviewId] = useState(null);
   const [error, setError] = useState("");
-  useEffect(() => {
-    try { window.sessionStorage.setItem(tabKey, tab); } catch { return; }
-  }, [tab, tabKey]);
   const cohorts = snapshot.cohorts.filter(
     (cohort) =>
       user.application_role === "SUPER_ADMIN" ||
       (user.application_role === "INSTRUCTOR"
         ? cohort.instructor === user.id
         : cohort.branch === user.branch),
-  );
-  const questions = snapshot.questions.filter(
-    (question) =>
-      user.application_role === "SUPER_ADMIN" ||
-      question.branch === user.branch,
   );
   const assessments = snapshot.assessments.filter(
     (assessment) =>
@@ -66,37 +52,18 @@ export function AssessmentManager({ snapshot, user, busy, onAction, initialAsses
   async function act(method, ...args) {
     setError("");
     try {
-      await onAction(method, ...args);
-      return true;
+      return await onAction(method, ...args);
     } catch (failure) {
       setError(failure.message);
       return false;
     }
   }
 
-  if (editingQuestion)
-    return (
-      <QuestionEditor
-        question={editingQuestion}
-        branches={snapshot.branches}
-        user={user}
-        busy={busy}
-        error={error}
-        onCancel={() => {
-          setEditingQuestion(null);
-          setError("");
-        }}
-        onSave={async (value) => {
-          if (await act("saveQuestion", value)) setEditingQuestion(null);
-        }}
-      />
-    );
   if (editingAssessment)
     return (
       <AssessmentEditor
         assessment={editingAssessment}
         cohorts={cohorts}
-        questions={questions}
         sessions={snapshot.sessions}
         user={user}
         busy={busy}
@@ -104,6 +71,12 @@ export function AssessmentManager({ snapshot, user, busy, onAction, initialAsses
         onCancel={() => {
           setEditingAssessment(null);
           setError("");
+        }}
+        onCreateQuestion={async (value, branch) => {
+          const existingIds = new Set(snapshot.questions.map((question) => question.id));
+          const updated = await act("saveQuestion", { ...value, branch });
+          if (!updated) return null;
+          return updated.questions.find((question) => !existingIds.has(question.id)) ?? null;
         }}
         onSave={async (value) => {
           if (await act("saveAssessment", value)) setEditingAssessment(null);
@@ -218,7 +191,7 @@ export function AssessmentManager({ snapshot, user, busy, onAction, initialAsses
         <div>
           <h1 className="text-2xl font-semibold">Assessments</h1>
           <p className="mt-1 text-sm text-hub-muted">
-            Question bank, quizzes, examinations and theory assessments
+            Quizzes, examinations and theory assessments
           </p>
         </div>
         <button
@@ -226,66 +199,15 @@ export function AssessmentManager({ snapshot, user, busy, onAction, initialAsses
           className={primaryClass}
           onClick={() => {
             setError("");
-            tab === "questions"
-              ? setEditingQuestion({})
-              : setEditingAssessment({});
+            setEditingAssessment({});
           }}
         >
           <Plus size={16} />
-          {tab === "questions" ? "New question" : "New assessment"}
-        </button>
-      </div>
-      <div className="flex gap-5 border-b border-hub-line">
-        <button
-          type="button"
-          onClick={() => setTab("assessments")}
-          className={`border-b-2 pb-3 text-sm font-semibold ${tab === "assessments" ? "border-hub-purple text-hub-purple" : "border-transparent text-hub-muted"}`}
-        >
-          Assessments
-        </button>
-        <button
-          type="button"
-          onClick={() => setTab("questions")}
-          className={`border-b-2 pb-3 text-sm font-semibold ${tab === "questions" ? "border-hub-purple text-hub-purple" : "border-transparent text-hub-muted"}`}
-        >
-          Question bank
+          New assessment
         </button>
       </div>
       <ErrorMessage message={error} />
-      {tab === "questions" ? (
-        <div className="divide-y divide-hub-line border-y border-hub-line bg-white">
-          {questions.length ? (
-            questions.map((question) => (
-              <div
-                key={question.id}
-                className="flex flex-wrap items-center justify-between gap-3 p-4"
-              >
-                <div>
-                  <p className="text-sm font-semibold">{question.prompt}</p>
-                  <p className="mt-1 text-xs text-hub-muted">
-                    {question.question_type === "SINGLE"
-                      ? "Single answer"
-                      : "Multiple answers"}{" "}
-                    · {question.options.length} options
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  className={secondaryClass}
-                  onClick={() => setEditingQuestion(question)}
-                >
-                  Edit
-                </button>
-              </div>
-            ))
-          ) : (
-            <p className="p-5 text-sm text-hub-muted">
-              No questions in this branch yet.
-            </p>
-          )}
-        </div>
-      ) : (
-        <div className="divide-y divide-hub-line border-y border-hub-line bg-white">
+      <div className="divide-y divide-hub-line border-y border-hub-line bg-white">
           {assessments.length ? (
             assessments.map((assessment) => (
               <div
@@ -339,6 +261,20 @@ export function AssessmentManager({ snapshot, user, busy, onAction, initialAsses
                       >
                         New version
                       </button>
+                      <button
+                        type="button"
+                        disabled={busy || assessment.attempt_count > 0}
+                        aria-describedby={assessment.attempt_count > 0 ? `assessment-unpublish-help-${assessment.id}` : undefined}
+                        className={secondaryClass}
+                        onClick={() => act("unpublishAssessment", assessment.id)}
+                      >
+                        Unpublish
+                      </button>
+                      {assessment.attempt_count > 0 && (
+                        <span id={`assessment-unpublish-help-${assessment.id}`} className="self-center text-xs text-hub-muted">
+                          Unavailable after an attempt starts
+                        </span>
+                      )}
                     </>
                   )}
                 </div>
@@ -347,23 +283,20 @@ export function AssessmentManager({ snapshot, user, busy, onAction, initialAsses
           ) : (
             <p className="p-5 text-sm text-hub-muted">No assessments yet.</p>
           )}
-        </div>
-      )}
+      </div>
     </div>
   );
 }
 
 function QuestionEditor({
-  question,
-  branches,
   user,
   busy,
   error,
+  branchId = null,
   onCancel,
   onSave,
 }) {
   const [form, setForm] = useState({
-    branch: user.branch ?? branches[0]?.id ?? "",
     question_type: "SINGLE",
     prompt: "",
     explanation: "",
@@ -371,7 +304,7 @@ function QuestionEditor({
       { text: "", is_correct: false },
       { text: "", is_correct: false },
     ],
-    ...question,
+    branch: branchId ?? user.branch ?? "",
   });
   function updateOption(index, values) {
     setForm((current) => ({
@@ -399,33 +332,13 @@ function QuestionEditor({
         className="flex items-center gap-2 text-sm font-semibold text-hub-purple"
       >
         <ArrowLeft size={16} />
-        Question bank
+        Assessment
       </button>
       <h1 className="text-2xl font-semibold">
-        {question.id ? "Edit question" : "New question"}
+        Add question to assessment
       </h1>
       <ErrorMessage message={error} />
       <div className="space-y-4 border-y border-hub-line bg-white p-5">
-        {user.application_role === "SUPER_ADMIN" && (
-          <Field label="Branch">
-            <select
-              className={inputClass}
-              value={form.branch}
-              disabled={Boolean(question.id)}
-              onChange={(event) =>
-                setForm({ ...form, branch: Number(event.target.value) })
-              }
-            >
-              {branches
-                .filter((branch) => branch.is_active)
-                .map((branch) => (
-                  <option key={branch.id} value={branch.id}>
-                    {branch.name}
-                  </option>
-                ))}
-            </select>
-          </Field>
-        )}
         <Field label="Question">
           <textarea
             required
@@ -540,13 +453,15 @@ function QuestionEditor({
 function AssessmentEditor({
   assessment,
   cohorts,
-  questions,
   sessions,
+  user,
   busy,
   error,
   onCancel,
+  onCreateQuestion,
   onSave,
 }) {
+  const [addingQuestion, setAddingQuestion] = useState(false);
   const [form, setForm] = useState({
     title: "",
     description: "",
@@ -557,11 +472,16 @@ function AssessmentEditor({
     duration_seconds: 600,
     attempt_limit: 1,
     deadline_at: "",
-    questions: [],
     ...assessment,
+    questions: assessment.question_details?.map((item) => ({
+      id: item.question,
+      prompt: item.prompt,
+      question_type: item.question_type,
+      points: item.points,
+      time_limit_seconds: item.time_limit_seconds,
+    })) ?? [],
   });
   const branch = cohorts.find((cohort) => cohort.id === Number(form.cohort))?.branch;
-  const available = questions.filter((question) => question.branch === branch);
   function updateQuestion(id, values) {
     setForm((current) => ({
       ...current,
@@ -570,14 +490,24 @@ function AssessmentEditor({
       ),
     }));
   }
+  async function addQuestionToAssessment(question) {
+    const created = await onCreateQuestion(question, branch);
+    if (!created) return;
+    setForm((current) => ({
+      ...current,
+      questions: [...current.questions, { ...created, points: 1, time_limit_seconds: 60 }],
+    }));
+    setAddingQuestion(false);
+  }
   return (
-    <form
-      className="max-w-3xl space-y-5"
-      onSubmit={(event) => {
-        event.preventDefault();
-        onSave(form);
-      }}
-    >
+    <div className="max-w-3xl space-y-5">
+      <form
+        className="space-y-5"
+        onSubmit={(event) => {
+          event.preventDefault();
+          onSave(form);
+        }}
+      >
       <button
         type="button"
         onClick={onCancel}
@@ -672,15 +602,21 @@ function AssessmentEditor({
             </select>
           </Field>
           {form.timing_mode === "WHOLE" && (
-            <Field label="Time limit (seconds)">
+            <Field label="Time limit (minutes)">
               <input
                 required
                 type="number"
-                min="1"
+                min="0.01"
+                step="any"
                 className={inputClass}
-                value={form.duration_seconds ?? ""}
+                value={form.duration_seconds == null ? "" : Number(form.duration_seconds) / 60}
                 onChange={(event) =>
-                  setForm({ ...form, duration_seconds: event.target.value })
+                  setForm({
+                    ...form,
+                    duration_seconds: event.target.value === ""
+                      ? ""
+                      : Math.round(Number(event.target.value) * 60),
+                  })
                 }
               />
             </Field>
@@ -710,78 +646,68 @@ function AssessmentEditor({
         </div>
         <fieldset>
           <legend className="text-sm font-semibold">Questions</legend>
+          <div className="mt-2 flex justify-end">
+            <button
+              type="button"
+              className="min-h-9 px-2 text-sm font-semibold text-hub-purple hover:bg-[#f5f3f6]"
+              onClick={() => setAddingQuestion((current) => !current)}
+            >
+              {addingQuestion ? "Close question form" : "+ Create question"}
+            </button>
+          </div>
           <div className="mt-2 divide-y divide-hub-line border-y border-hub-line">
-            {available.length ? (
-              available.map((question) => {
-                const selected = form.questions.find(
-                  (item) => item.id === question.id,
-                );
-                return (
-                  <div key={question.id} className="py-3">
-                    <label className="flex items-start gap-3 text-sm">
-                      <input
-                        type="checkbox"
-                        checked={Boolean(selected)}
-                        onChange={(event) =>
-                          setForm({
-                            ...form,
-                            questions: event.target.checked
-                              ? [
-                                  ...form.questions,
-                                  {
-                                    ...question,
-                                    points: 1,
-                                    time_limit_seconds: 60,
-                                  },
-                                ]
-                              : form.questions.filter(
-                                  (item) => item.id !== question.id,
-                                ),
-                          })
-                        }
-                      />
-                      <span>{question.prompt}</span>
-                    </label>
-                    {selected && (
-                      <div className="mt-3 grid gap-3 pl-7 sm:grid-cols-2">
-                        <Field label="Points">
+            {form.questions.length ? (
+              form.questions.map((question, index) => (
+                <div key={`${question.id}-${index}`} className="flex flex-wrap items-start justify-between gap-4 py-3">
+                  <div className="min-w-0 flex-1">
+                    <p className="text-sm font-medium">{question.prompt}</p>
+                    <div className="mt-3 grid gap-3 sm:grid-cols-2">
+                      <Field label="Points">
+                        <input
+                          type="number"
+                          min="0.01"
+                          step="0.01"
+                          className={inputClass}
+                          value={question.points}
+                          onChange={(event) => updateQuestion(question.id, { points: event.target.value })}
+                        />
+                      </Field>
+                      {form.timing_mode === "PER_QUESTION" && (
+                        <Field label="Time limit (minutes)">
                           <input
                             type="number"
                             min="0.01"
-                            step="0.01"
+                            step="any"
                             className={inputClass}
-                            value={selected.points}
-                            onChange={(event) =>
-                              updateQuestion(question.id, {
-                                points: event.target.value,
-                              })
-                            }
+                            value={question.time_limit_seconds == null || question.time_limit_seconds === ""
+                              ? ""
+                              : Number(question.time_limit_seconds) / 60}
+                            onChange={(event) => updateQuestion(question.id, {
+                              time_limit_seconds: event.target.value === ""
+                                ? ""
+                                : Math.round(Number(event.target.value) * 60),
+                            })}
                           />
                         </Field>
-                        {form.timing_mode === "PER_QUESTION" && (
-                          <Field label="Time limit (seconds)">
-                            <input
-                              type="number"
-                              min="1"
-                              className={inputClass}
-                              value={selected.time_limit_seconds ?? ""}
-                              onChange={(event) =>
-                                updateQuestion(question.id, {
-                                  time_limit_seconds: event.target.value,
-                                })
-                              }
-                            />
-                          </Field>
-                        )}
-                      </div>
-                    )}
+                      )}
+                    </div>
                   </div>
-                );
-              })
+                  <button
+                    type="button"
+                    aria-label={`Remove question ${index + 1}`}
+                    title="Remove question"
+                    className="grid size-10 shrink-0 place-items-center text-hub-muted hover:text-red-700"
+                    onClick={() => setForm((current) => ({
+                      ...current,
+                      questions: current.questions.filter((item) => item.id !== question.id),
+                    }))}
+                  >
+                    <Trash2 size={16} aria-hidden="true" />
+                  </button>
+                </div>
+              ))
             ) : (
-              <p className="py-4 text-sm text-hub-muted">
-                No questions available for this branch.
-              </p>
+              <p className="py-4 text-sm text-hub-muted">No questions added yet.</p>
             )}
           </div>
         </fieldset>
@@ -794,7 +720,19 @@ function AssessmentEditor({
           Cancel
         </button>
       </div>
-    </form>
+      </form>
+      {addingQuestion && (
+        <QuestionEditor
+          question={{}}
+          user={user}
+          busy={busy}
+          error={error}
+          branchId={branch}
+          onCancel={() => setAddingQuestion(false)}
+          onSave={addQuestionToAssessment}
+        />
+      )}
+    </div>
   );
 }
 

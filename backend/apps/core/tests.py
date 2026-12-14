@@ -167,6 +167,30 @@ class AssessmentAPITests(APITestCase):
         self.assertEqual(len(response.json()["question_details"]), 1)
         self.assertNotEqual(response.json()["id"], assessment.pk)
 
+    def test_published_assessment_can_be_unpublished_before_attempts(self):
+        assessment = self.published_assessment()
+        self.client.force_login(self.instructor)
+
+        response = self.client.post(f"/api/assessments/{assessment.pk}/unpublish/")
+
+        self.assertEqual(response.status_code, 200, response.json())
+        self.assertEqual(response.json()["status"], Assessment.Status.DRAFT)
+        assessment.refresh_from_db()
+        self.assertEqual(assessment.status, Assessment.Status.DRAFT)
+
+    def test_published_assessment_cannot_be_unpublished_after_attempt_starts(self):
+        assessment = self.published_assessment()
+        self.client.force_login(self.student)
+        attempt = self.client.post(f"/api/student/assessments/{assessment.pk}/attempts/")
+        self.assertEqual(attempt.status_code, 201, attempt.json())
+
+        self.client.force_login(self.instructor)
+        response = self.client.post(f"/api/assessments/{assessment.pk}/unpublish/")
+
+        self.assertEqual(response.status_code, 400, response.json())
+        assessment.refresh_from_db()
+        self.assertEqual(assessment.status, Assessment.Status.PUBLISHED)
+
     def test_deadline_and_author_review_score(self):
         assessment = self.published_assessment()
         self.client.force_login(self.student)

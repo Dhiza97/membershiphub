@@ -1073,6 +1073,22 @@ class AssessmentPublishView(AssessmentScopeMixin, APIView):
         return Response(AssessmentSerializer(assessment, context={"request": request}).data)
 
 
+class AssessmentUnpublishView(AssessmentScopeMixin, APIView):
+    permission_classes = (IsAuthenticated, IsAssessmentAuthor)
+
+    @transaction.atomic
+    def post(self, request, assessment_id):
+        scoped_assessment = self.get_assessment(assessment_id)
+        assessment = get_object_or_404(Assessment.objects.select_for_update(), pk=scoped_assessment.pk)
+        if assessment.status != Assessment.Status.PUBLISHED:
+            raise ValidationError({"status": "Only a published assessment can be unpublished."})
+        if AssessmentAttempt.objects.filter(assessment=assessment).exists():
+            raise ValidationError({"status": "An assessment cannot be unpublished after a student has started an attempt."})
+        assessment.status = Assessment.Status.DRAFT
+        assessment.save()
+        return Response(AssessmentSerializer(assessment, context={"request": request}).data)
+
+
 class AssessmentNewVersionView(AssessmentScopeMixin, APIView):
     permission_classes = (IsAuthenticated, IsAssessmentAuthor)
 

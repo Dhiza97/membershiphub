@@ -1,22 +1,61 @@
+import { useEffect, useState } from 'react'
 import { ShieldCheck } from 'lucide-react'
 import { BrandMark } from './AppShell.jsx'
 
+const audienceMessages = [
+	{
+		label: 'Branch administration',
+		headline: 'Every cohort, in the right place.',
+		description: 'Manage people, branches, and class rosters from one clear workspace.',
+	},
+	{
+		label: 'For instructors',
+		headline: 'Every class, ready to move forward.',
+		description: 'Plan sessions, record attendance, and support the learners in your cohorts.',
+	},
+	{
+		label: 'For students',
+		headline: 'Your next step starts here.',
+		description: 'Keep up with class sessions, assignments, and your progress in one place.',
+	},
+]
+
 export function LoginScreen({ busy, error, onSignIn }) {
+	const [activeMessage, setActiveMessage] = useState(0)
+	const [introHovered, setIntroHovered] = useState(false)
+
+	useEffect(() => {
+		if (introHovered || window.matchMedia('(prefers-reduced-motion: reduce)').matches) return
+		const timer = window.setInterval(() => {
+			setActiveMessage((current) => (current + 1) % audienceMessages.length)
+		}, 7000)
+		return () => window.clearInterval(timer)
+	}, [activeMessage, introHovered])
+
 	function submit(event) {
 		event.preventDefault()
 		const form = new FormData(event.currentTarget)
 		onSignIn({ username: form.get('username'), password: form.get('password') })
 	}
+	const message = audienceMessages[activeMessage]
+
 	return (
 		<main className="grid min-h-screen bg-white lg:grid-cols-[minmax(0,1fr)_430px]">
 			<section className="relative flex min-h-[42vh] flex-col justify-between overflow-hidden bg-hub-ink px-6 py-7 text-white sm:px-10 lg:min-h-screen lg:px-16 lg:py-12">
-				<div className="flex items-center gap-3"><BrandMark /><span className="font-bold">MembershipHub</span></div>
-				<div className="relative z-10 max-w-xl py-10 lg:py-0">
-					<p className="text-xs font-bold uppercase text-hub-yellow">Branch administration</p>
-					<h1 className="mt-4 max-w-lg text-3xl font-semibold leading-tight tracking-tight sm:text-4xl">Every cohort, in the right place.</h1>
-					<p className="mt-4 max-w-md text-sm leading-6 text-white/75">Manage people, branches, and class rosters from one clear workspace.</p>
+				<div aria-hidden="true" className="login-half-circles pointer-events-none absolute right-0 top-1/2 hidden -translate-y-1/2 lg:block" />
+				<div className="relative z-10 flex items-center gap-3"><BrandMark /><span className="font-bold">MembershipHub</span></div>
+				<div
+					className="relative z-10 max-w-xl py-10 lg:py-0"
+					onMouseEnter={() => setIntroHovered(true)}
+					onMouseLeave={() => setIntroHovered(false)}
+				>
+					<div key={activeMessage} className="audience-copy-enter">
+						<p className="text-xs font-bold uppercase text-hub-yellow">{message.label}</p>
+						<h1 className="mt-4 max-w-lg text-3xl font-semibold leading-tight tracking-tight sm:text-4xl">{message.headline}</h1>
+						<p className="mt-4 max-w-md text-sm leading-6 text-white/75">{message.description}</p>
+					</div>
 				</div>
-				<div className="flex items-center gap-2 text-xs text-white/60"><ShieldCheck size={15} aria-hidden="true" />Your membership workspace</div>
+				<div className="relative z-10 flex items-center gap-2 text-xs text-white/60"><ShieldCheck size={15} aria-hidden="true" />Your membership workspace</div>
 			</section>
 			<section className="flex items-center justify-center px-5 py-10 sm:px-8 lg:px-10">
 				<form className="w-full max-w-sm space-y-5" onSubmit={submit}>

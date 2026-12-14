@@ -200,6 +200,7 @@ export const api = {
     return change(input.id ? `assessments/${input.id}/` : 'assessments/', input.id ? 'PATCH' : 'POST', body)
   },
   publishAssessment(id) { return change(`assessments/${id}/publish/`, 'POST', {}) },
+  unpublishAssessment(id) { return change(`assessments/${id}/unpublish/`, 'POST', {}) },
   cloneAssessment(id) { return change(`assessments/${id}/new-version/`, 'POST', {}) },
   releaseAssessment(id) { return change(`assessments/${id}/release-results/`, 'POST', {}) },
   startAssessment(id) { return change(`student/assessments/${id}/attempts/`, 'POST', {}) },

@@ -886,7 +886,6 @@ class Assessment(models.Model):
                     "title",
                     "description",
                     "assessment_type",
-                    "status",
                     "timing_mode",
                     "duration_seconds",
                     "attempt_limit",
@@ -894,7 +893,14 @@ class Assessment(models.Model):
                     "published_at",
                     "created_by_id",
                 )
-                if any(getattr(previous, field, None) != getattr(self, field, None) for field in immutable_fields):
+                can_unpublish = (
+                    self.status == self.Status.DRAFT
+                    and not AssessmentAttempt.objects.filter(assessment_id=self.pk).exists()
+                )
+                if (
+                    any(getattr(previous, field, None) != getattr(self, field, None) for field in immutable_fields)
+                    or (previous.status != self.status and not can_unpublish)
+                ):
                     raise ValidationError("Published assessments are immutable.")
         self.full_clean()
         super().save(*args, **kwargs)
