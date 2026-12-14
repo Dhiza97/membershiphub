@@ -59,19 +59,19 @@ function upcomingSessions(snapshot, cohorts) {
 }
 
 function MetricStrip({ metrics }) {
-  return <div className="grid grid-cols-2 divide-x divide-y divide-hub-line border-y border-hub-line bg-white sm:grid-cols-3 lg:grid-cols-6 lg:divide-y-0">
-    {metrics.map((metric) => <div key={metric.label} className="min-w-0 px-4 py-4">
+  return <div className={`grid grid-cols-2 border border-[#e7e5e5] bg-white sm:grid-cols-3 ${metrics.length <= 3 ? 'lg:grid-cols-3' : metrics.length === 4 ? 'lg:grid-cols-4' : 'lg:grid-cols-6'}`}>
+    {metrics.map((metric) => <div key={metric.label} className="min-w-0 border-b border-r border-[#eeecec] px-4 py-4 last:border-r-0 sm:px-5">
       <p className="text-xs font-semibold text-hub-muted">{metric.label}</p>
-      <p className="mt-1 text-2xl font-semibold tabular-nums">{metric.value}</p>
+      <p className="mt-2 text-2xl font-semibold tabular-nums">{metric.value}</p>
       {metric.detail && <p className="mt-1 text-xs text-hub-muted">{metric.detail}</p>}
     </div>)}
   </div>
 }
 
-function Section({ title, icon: Icon, action, children }) {
+function Section({ title, action, children }) {
   return <section className="min-w-0">
-    <div className="mb-3 flex flex-wrap items-center justify-between gap-2 border-b border-hub-line pb-2">
-      <h2 className="flex items-center gap-2 text-base font-semibold"><Icon size={17} aria-hidden="true" />{title}</h2>
+    <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+      <h2 className="text-base font-semibold">{title}</h2>
       {action}
     </div>
     {children}
@@ -79,7 +79,7 @@ function Section({ title, icon: Icon, action, children }) {
 }
 
 function EmptyLine({ children }) {
-  return <p className="py-4 text-sm text-hub-muted">{children}</p>
+  return <p className="border border-[#e7e5e5] bg-white px-5 py-5 text-sm text-hub-muted">{children}</p>
 }
 
 function CohortRows({ cohorts, query, statusFilter, onOpen }) {
@@ -102,12 +102,10 @@ function SessionRows({ sessions, query, onOpenSessions, canRecord = false, limit
   const normalizedQuery = query.trim().toLowerCase()
   const rows = sessions.filter((session) => `${session.title} ${session.cohort_name}`.toLowerCase().includes(normalizedQuery)).slice(0, limit ?? undefined)
   if (!rows.length) return <EmptyLine>No upcoming sessions are scheduled.</EmptyLine>
-  return <div className="divide-y divide-hub-line border-y border-hub-line bg-white">
-    {rows.map((session) => <div key={session.id} className="flex flex-wrap items-center justify-between gap-3 px-3 py-3">
-      <div className="flex min-w-0 items-start gap-3">
-        <CalendarDays className="mt-0.5 shrink-0 text-hub-purple" size={17} aria-hidden="true" />
-        <div className="min-w-0"><p className="wrap-break-word text-sm font-semibold">{session.title}</p><p className="mt-1 text-xs text-hub-muted">{formatDate(session.date)} · {session.start_time.slice(0, 5)}{session.end_time ? `–${session.end_time.slice(0, 5)}` : ''} · {session.cohort_name}{session.timezone ? ` · ${session.timezone}` : ''}</p></div>
-      </div>
+  return <div className="divide-y divide-hub-line border border-[#e7e5e5] bg-white">
+    {rows.map((session) => <div key={session.id} className="grid gap-2 px-5 py-4 sm:grid-cols-[100px_minmax(0,1fr)_auto] sm:items-center sm:gap-4">
+      <p className="text-xs font-semibold text-hub-muted">{formatDate(session.date)}</p>
+      <div className="min-w-0"><p className="wrap-break-word text-sm font-semibold">{session.title}</p><p className="mt-1 text-xs text-hub-muted">{session.start_time.slice(0, 5)}{session.end_time ? `–${session.end_time.slice(0, 5)}` : ''} · {session.cohort_name}{session.timezone ? ` · ${session.timezone}` : ''}</p></div>
       {canRecord && <button type="button" className={secondary} onClick={() => onOpenSessions(session.cohort)}>Record attendance</button>}
     </div>)}
   </div>
@@ -143,8 +141,8 @@ function SuperAdminDashboard({ snapshot, user, onNavigate, onOpenCohort, onOpenS
     { label: 'Eligible results', value: eligible.length, detail: 'Across cohort results' },
   ]
   return <div className="space-y-7">
-    <header className="flex flex-wrap items-end justify-between gap-4 border-b border-hub-line pb-5">
-      <div><h1 className="text-2xl font-semibold">Organization overview</h1><p className="mt-1 text-sm text-hub-muted">{displayName(user)} · Super Admin</p></div>
+    <header className="flex flex-wrap items-end justify-between gap-4">
+      <div><h1 className="text-3xl font-semibold">Organization overview</h1><p className="mt-2 text-sm text-hub-muted">{displayName(user)} · Super Admin</p></div>
       <div className="grid w-full gap-3 sm:w-auto sm:grid-cols-[minmax(200px,1fr)_200px]">
         <label className="text-xs font-semibold text-hub-muted">Search branches and cohorts<input className={input} type="search" value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search by name" /></label>
         <label className="text-xs font-semibold text-hub-muted">Branch<select className={input} value={branchFilter} onChange={(event) => setBranchFilter(event.target.value)}><option value="">All branches</option>{snapshot.branches.map((branch) => <option key={branch.id} value={branch.id}>{branch.name}</option>)}</select></label>
@@ -190,13 +188,14 @@ function SuperAdminDashboard({ snapshot, user, onNavigate, onOpenCohort, onOpenS
   </div>
 }
 
-export function DashboardScreen({ snapshot, user, onNavigate, onOpenCohort, onOpenSessions }) {
+export function DashboardScreen({ snapshot, user, onNavigate, onOpenCohort, onOpenSessions, onboarding }) {
   const [query, setQuery] = useState('')
   const [statusFilter, setStatusFilter] = useState('ALL')
   const role = user.application_role
   if (role === 'SUPER_ADMIN') return <SuperAdminDashboard snapshot={snapshot} user={user} onNavigate={onNavigate} onOpenCohort={onOpenCohort} onOpenSessions={onOpenSessions} />
   if (role === 'STUDENT') return <div className="space-y-7">
-    <header className="border-b border-hub-line pb-5"><h1 className="text-2xl font-semibold">My learning dashboard</h1><p className="mt-1 text-sm text-hub-muted">{displayName(user)}</p></header>
+    <header><h1 className="text-3xl font-semibold">My learning dashboard</h1><p className="mt-2 text-sm text-hub-muted">{displayName(user)}</p></header>
+    {onboarding}
     <MetricStrip metrics={[{ label: 'Upcoming sessions', value: snapshot.sessions.length }, { label: 'Assessments', value: snapshot.assessments.length }, { label: 'Certificates', value: snapshot.certificates.length }]} />
     <div className="grid gap-8 xl:grid-cols-2">
       <Section title="Upcoming sessions" icon={CalendarDays}>
@@ -298,14 +297,15 @@ export function DashboardScreen({ snapshot, user, onNavigate, onOpenCohort, onOp
   ]
 
   return <div className="space-y-7">
-    <header className="flex flex-wrap items-end justify-between gap-4 border-b border-hub-line pb-5">
-      <div><h1 className="text-2xl font-semibold">{pageHeading}</h1><p className="mt-1 text-sm text-hub-muted">{displayName(user)} · {new Date().toLocaleDateString(undefined, { weekday: 'long', month: 'long', day: 'numeric' })}</p></div>
+    <header className="flex flex-wrap items-end justify-between gap-4">
+      <div><h1 className="text-3xl font-semibold">{pageHeading}</h1><p className="mt-2 text-sm text-hub-muted">{displayName(user)} · {new Date().toLocaleDateString(undefined, { weekday: 'long', month: 'long', day: 'numeric' })}</p></div>
       <div className="grid w-full gap-3 sm:grid-cols-[minmax(220px,1fr)_190px] sm:w-auto">
         <label className="text-xs font-semibold text-hub-muted">Search dashboard<input className={input} type="search" value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Cohorts, sessions, notices" /></label>
         <label className="text-xs font-semibold text-hub-muted">Cohort status<select className={input} value={statusFilter} onChange={(event) => setStatusFilter(event.target.value)}><option value="ALL">All statuses</option>{Object.entries(statusNames).map(([value, name]) => <option key={value} value={value}>{name}</option>)}</select></label>
       </div>
     </header>
 
+    {onboarding}
     <MetricStrip metrics={metrics} />
 
     {role === 'SUPER_ADMIN' && <div className="grid gap-8 xl:grid-cols-[1.2fr_.8fr]">

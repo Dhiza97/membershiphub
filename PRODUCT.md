@@ -14,7 +14,7 @@ React with Vite on the frontend; Python with Django and Django REST Framework on
 
 The primary first user is a Branch Admin responsible for membership classes within an assigned church branch. Other intended users are Super Admin, Instructor, and Student roles.
 
-Every newly created user starts as a Student. A Super Admin is the only role that may assign or change a user's role to Branch Admin. Branch Admin assignment must include the user's assigned branch and must be enforced on the backend.
+The user model defaults to Student. Managed account creation explicitly chooses a role: Super Admins can create Branch Admins, Instructors, and Students; Branch Admins can create Instructors and Students in their branch. Only a Super Admin may assign or change a user's role to Branch Admin. Branch Admin assignment must include the user's assigned branch and must be enforced on the backend.
 
 ## Product Purpose
 
@@ -33,7 +33,7 @@ MembershipHub combines organization-wide oversight with branch-level operations 
 - A cohort contains students and sessions.
 - Attendance is recorded against individual sessions.
 - Curriculum changes must not silently alter the requirements of ongoing or completed cohorts.
-- The initial implementation status is setup and backend foundation work; the current frontend is still a Vite starter screen.
+- The React frontend and Django API implement operational role-specific workflows; see `docs/architecture.md` for the current boundaries.
 - Cohort creation is a repeatable administrative workflow performed by a Branch Admin within their assigned branch.
 
 ## Capabilities and Constraints
@@ -42,7 +42,7 @@ Confirmed capabilities include branch, cohort, student, instructor, enrollment, 
 
 Hard constraints:
 
-- New users default to the Student application role.
+- The user model defaults to Student; authorized managed account creation specifies the role.
 - Only a Super Admin can assign or change a Branch Admin role.
 - A Branch Admin belongs to one assigned branch under the current role model.
 - Branch Admin access is limited to records belonging to the assigned branch.
@@ -55,6 +55,7 @@ Hard constraints:
 ## Core Workflow: Create Cohort
 
 The first priority workflow is enabling a Branch Admin to create a cohort that is fully prepared to run.
+The following describes the product direction. The current wizard enrolls existing users only; inline registration, phone-based duplicate resolution, and automatic recovery of unsaved drafts are not implemented.
 
 ### Primary Outcome
 
@@ -110,7 +111,7 @@ Duplicate detection:
 - If an identifier matches an existing student, surface the existing record for resolution.
 - If email and phone match different student records, require manual resolution rather than automatically creating another profile.
 
-Registering a student creates their student profile. Account activation and login may happen separately.
+Currently, accounts are created in People with a temporary password before enrollment; separate account activation is not implemented.
 
 **Step 4: Review and Confirm**
 
@@ -198,7 +199,7 @@ These may be addressed in separate workflows.
 
 ## Brand Commitments
 
-The product name is MembershipHub. No existing logo, visual identity, palette, typography, voice guide, or binding visual assets were found in the repository.
+The product name is MembershipHub. The current visual identity and component guidance are recorded in `DESIGN.md`.
 
 The interface direction is professional education-management SaaS:
 
@@ -212,10 +213,9 @@ The interface direction is professional education-management SaaS:
 ## Evidence on Hand
 
 - Repository guide: Agent.md
-- Django custom user model and migration setup.
-- Django and Django REST Framework backend foundation.
-- React with Vite frontend scaffold.
-- PostgreSQL database setup documented in Agent.md.
+- Django custom user model, migrations, and REST API.
+- React with Vite application and role-specific dashboards.
+- PostgreSQL configuration and local setup documented in README.md.
 
 No implementation evidence for brand assets, user testimonials, case studies, or production metrics was found.
 
@@ -248,6 +248,6 @@ others: #ffce0b
 - Curricula are branch-owned and created from scratch by Branch Admins within their assigned branch; there is no organization-wide baseline in the initial implementation.
 - A curriculum contains ordered topics, learning objectives, lessons, branch notes, and external-link learning materials.
 - Editing a published curriculum begins a new draft version cloned from the latest published version. Published versions are immutable.
-- Cohorts may use only a published curriculum version from their own branch.
-- Marking a cohort Ready captures a curriculum snapshot. Subsequent curriculum edits or versions must not change that cohort's requirements or its historical curriculum record.
+- An assigned curriculum version must be published and belong to the cohort's branch; assigning one is not currently required for readiness.
+- Marking a cohort with an assigned version Ready captures a curriculum snapshot. Subsequent curriculum edits or versions must not change that snapshot.
 - Learning materials are external URLs in the initial implementation; file uploads are not included.

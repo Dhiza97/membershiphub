@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { Archive, BadgeCheck, ClipboardCheck, Download, ExternalLink, Settings2 } from 'lucide-react'
 import { calculateGraduationReport } from '../services/api.js'
 import { downloadCertificatePdf } from '../services/certificatePdf.js'
+import { Drawer } from '../components/Drawer.jsx'
 
 const primary = 'inline-flex min-h-10 items-center justify-center gap-2 bg-hub-purple px-4 text-sm font-semibold text-white hover:bg-hub-purple-dark disabled:opacity-50'
 const secondary = 'inline-flex min-h-10 items-center justify-center gap-2 border border-hub-line bg-white px-4 text-sm font-semibold hover:border-hub-purple disabled:opacity-50'
@@ -72,9 +73,9 @@ function CohortResults({ snapshot, cohort, user, busy, onSaveRequirements, onFin
   )
   const availableAssessments = snapshot.assessments.filter((assessment) => isAvailable(assessment) || requirements?.required_assessments.includes(assessment.id)).map((assessment) => isAvailable(assessment) ? assessment : { ...assessment, title: `${assessment.title} (no longer assigned)` })
 
-  async function save(input) {
+  async function save(input, close) {
     setError('')
-    try { await onSaveRequirements(cohort.id, input); setEditing(false) } catch (failure) { setError(failure.message) }
+    try { await onSaveRequirements(cohort.id, input); close() } catch (failure) { setError(failure.message) }
   }
   async function finalize() {
     if (!window.confirm(`Finalize the current results for ${cohort.name}?`)) return
@@ -89,18 +90,18 @@ function CohortResults({ snapshot, cohort, user, busy, onSaveRequirements, onFin
 
   return <div className="space-y-5">
     <div className="flex flex-wrap items-center justify-between gap-3"><div className="flex gap-5 border-b border-hub-line"><button type="button" className={`border-b-2 pb-3 text-sm font-semibold ${tab === 'live' ? 'border-hub-purple text-hub-purple' : 'border-transparent text-hub-muted'}`} onClick={() => { setTab('live'); setEditing(false) }}>Current results</button><button type="button" className={`border-b-2 pb-3 text-sm font-semibold ${tab === 'history' ? 'border-hub-purple text-hub-purple' : 'border-transparent text-hub-muted'}`} onClick={() => { setTab('history'); setEditing(false); setSelectedSnapshot(history[0]?.id ?? null) }}>Finalized history ({history.length})</button></div>{canManage && tab === 'live' && <div className="flex flex-wrap gap-2"><button type="button" className={secondary} onClick={() => { setError(''); setEditing(!editing) }}><Settings2 size={16} aria-hidden="true" />{requirements ? 'Edit requirements' : 'Set requirements'}</button>{requirements && <button type="button" className={secondary} disabled={busy || editing || pendingStudents.length === 0} onClick={issueCertificates}><BadgeCheck size={16} aria-hidden="true" />Issue certificates{pendingStudents.length ? ` (${pendingStudents.length})` : ''}</button>}{requirements && <button type="button" className={primary} disabled={busy || editing} onClick={finalize}><Archive size={16} aria-hidden="true" />Finalize results</button>}</div>}</div>
-    {error && <p role="alert" className="border border-red-300 bg-red-50 px-3 py-2 text-sm text-red-900">{error}</p>}
-    {editing && <RequirementsEditor requirements={requirements} assessments={availableAssessments} busy={busy} onSave={save} onCancel={() => { setEditing(false); setError('') }} />}
+    {error && !editing && <p role="alert" className="border border-red-300 bg-red-50 px-3 py-2 text-sm text-red-900">{error}</p>}
+    {editing && <Drawer title="Graduation requirements" busy={busy} onClose={() => { setEditing(false); setError('') }}>{(close) => <>{error && <p role="alert" className="mx-4 mt-4 border border-red-300 bg-red-50 px-3 py-2 text-sm text-red-900">{error}</p>}<RequirementsEditor requirements={requirements} assessments={availableAssessments} busy={busy} onSave={(input) => save(input, close)} onCancel={close} /></>}</Drawer>}
     {tab === 'history' && <div className="flex flex-wrap items-end gap-3"><label className="w-full max-w-sm text-xs font-semibold text-hub-muted">Finalized report<select className={field} value={selectedSnapshot ?? ''} onChange={(event) => setSelectedSnapshot(Number(event.target.value) || null)}><option value="">Choose a report</option>{history.map((item) => <option key={item.id} value={item.id}>{new Date(item.finalized_at).toLocaleString()} · {item.report.finalized_by?.name}</option>)}</select></label></div>}
-    {!editing && report && report.students.length > 0 && <div className="grid gap-3 sm:grid-cols-[minmax(0,1fr)_220px]">
+    {report && report.students.length > 0 && <div className="grid gap-3 sm:grid-cols-[minmax(0,1fr)_220px]">
       <label className="text-xs font-semibold text-hub-muted">Find a student<input className={field} type="search" value={studentQuery} onChange={(event) => setStudentQuery(event.target.value)} placeholder="Name or username" /></label>
       <label className="text-xs font-semibold text-hub-muted">Eligibility<select className={field} value={eligibilityFilter} onChange={(event) => setEligibilityFilter(event.target.value)}><option value="ALL">All students</option><option value="ELIGIBLE">Eligible</option><option value="INELIGIBLE">Not eligible</option><option value="INCOMPLETE">Incomplete</option></select></label>
       <p className="text-xs text-hub-muted sm:col-span-2">Showing {visibleReport.students.length} of {report.students.length} students</p>
     </div>}
-    {!editing && !report && <div className="border-y border-hub-line bg-white px-5 py-8"><ClipboardCheck size={22} className="text-hub-purple" aria-hidden="true" /><h2 className="mt-3 font-semibold">{tab === 'history' ? 'No finalized reports' : 'Requirements not set'}</h2><p className="mt-1 text-sm text-hub-muted">{tab === 'history' ? 'Finalized results will appear here.' : 'An administrator must set requirements for this cohort.'}</p></div>}
-    {!editing && report && visibleReport.students.length === 0 && report.students.length > 0 && <p className="border-y border-hub-line bg-white p-5 text-sm text-hub-muted">No students match these filters. Change the search or eligibility selection.</p>}
-    {!editing && report && (visibleReport.students.length > 0 || report.students.length === 0) && <Report report={visibleReport} />}
-    {!editing && certificates.length > 0 && <section className="space-y-3">
+    {!report && <div className="border-y border-hub-line bg-white px-5 py-8"><ClipboardCheck size={22} className="text-hub-purple" aria-hidden="true" /><h2 className="mt-3 font-semibold">{tab === 'history' ? 'No finalized reports' : 'Requirements not set'}</h2><p className="mt-1 text-sm text-hub-muted">{tab === 'history' ? 'Finalized results will appear here.' : 'An administrator must set requirements for this cohort.'}</p></div>}
+    {report && visibleReport.students.length === 0 && report.students.length > 0 && <p className="border-y border-hub-line bg-white p-5 text-sm text-hub-muted">No students match these filters. Change the search or eligibility selection.</p>}
+    {report && (visibleReport.students.length > 0 || report.students.length === 0) && <Report report={visibleReport} />}
+    {certificates.length > 0 && <section className="space-y-3">
       <h2 className="text-base font-semibold">Issued certificates <span className="font-normal text-hub-muted">({certificates.length})</span></h2>
       <div className="divide-y divide-hub-line border-y border-hub-line bg-white">
         {certificates.map((certificate) => <article key={certificate.id} className="flex flex-wrap items-center justify-between gap-3 px-4 py-3">

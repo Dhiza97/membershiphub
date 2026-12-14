@@ -1,4 +1,5 @@
 import { useDeferredValue, useState } from 'react'
+import { Drawer } from '../components/Drawer.jsx'
 import {
   ArrowLeft,
   ArrowRight,
@@ -278,22 +279,14 @@ export function CohortWizard({ cohort, branches, users, user, busy, onCancel, on
   return (
     <section className="space-y-5">
       <div className="flex items-start justify-between gap-4 border-b border-hub-line pb-4">
-        <div className="flex items-start gap-3">
-          <button type="button" onClick={onCancel} aria-label="Back to cohorts" className="mt-1 grid size-9 shrink-0 place-items-center border border-hub-line bg-white text-hub-ink hover:border-hub-purple hover:text-hub-purple">
-            <ArrowLeft size={17} aria-hidden="true" />
-          </button>
-          <div>
-            <h1 className="text-2xl font-semibold tracking-tight">{cohort ? 'Edit cohort' : 'Create cohort'}</h1>
-            <p className="mt-1 text-sm text-hub-muted">{draft.name || 'Untitled draft'} · {branch?.name ?? 'Choose a branch'}</p>
-          </div>
-        </div>
+        <p className="text-sm text-hub-muted">{draft.name || 'Untitled draft'} · {branch?.name ?? 'Choose a branch'}</p>
         <span className={`hidden px-2.5 py-1 text-xs font-semibold sm:inline-flex ${STATUS_STYLES[draft.status]}`}>{STATUS_LABELS[draft.status]}</span>
       </div>
 
       {formError && <p role="alert" className="border border-red-300 bg-red-50 px-3 py-2 text-sm text-red-900">{formError}</p>}
 
-      <div className="grid gap-6 xl:grid-cols-[230px_minmax(0,1fr)]">
-        <nav aria-label="Cohort setup steps" className="grid grid-cols-2 gap-1 border-b border-hub-line pb-4 xl:block xl:border-b-0 xl:border-r xl:pb-0 xl:pr-5">
+      <div className="grid gap-6">
+        <nav aria-label="Cohort setup steps" className="grid grid-cols-2 gap-1 border-b border-hub-line pb-4">
           {FLOW_STEPS.map((item, index) => {
             const complete = index < step
             return (
@@ -440,7 +433,7 @@ export function CohortWizard({ cohort, branches, users, user, busy, onCancel, on
         </div>
       </div>
 
-      <div className="sticky bottom-0 z-10 -mx-4 flex flex-wrap items-center justify-between gap-3 border-t border-hub-line bg-[#f5f3f6]/95 px-4 py-3 backdrop-blur-sm sm:-mx-6 sm:px-6 lg:-mx-8 lg:px-8">
+      <div className="sticky bottom-0 z-10 flex flex-wrap items-center justify-between gap-3 border-t border-hub-line bg-white py-3">
         <button type="button" onClick={onCancel} className="min-h-10 px-2 text-sm font-semibold text-hub-muted hover:text-hub-ink">Cancel</button>
         <div className="flex flex-wrap items-center gap-2">
           {step > 0 && <button type="button" onClick={() => setStep((current) => current - 1)} className="inline-flex min-h-10 items-center gap-2 border border-hub-line bg-white px-3 text-sm font-semibold hover:border-hub-purple"><ArrowLeft size={16} aria-hidden="true" />Back</button>}
@@ -466,6 +459,8 @@ export function CohortDetail({ cohort, branches, users, user, onBack, onEdit, on
   const [error, setError] = useState('')
   const [messageResult, setMessageResult] = useState('')
   const [sendingMessage, setSendingMessage] = useState(false)
+  const [composingMessage, setComposingMessage] = useState(false)
+  const [messageError, setMessageError] = useState('')
   const branch = branches.find((item) => item.id === cohort.branch)
   const instructor = users.find((item) => item.id === cohort.instructor)
   const roster = cohort.students.map((id) => users.find((item) => item.id === id)).filter(Boolean)
@@ -473,19 +468,20 @@ export function CohortDetail({ cohort, branches, users, user, onBack, onEdit, on
   const canManage = user.application_role === 'SUPER_ADMIN' || user.application_role === 'BRANCH_ADMIN'
   const canSend = canManage || (user.application_role === 'INSTRUCTOR' && user.id === cohort.instructor)
 
-  async function sendMessage(event) {
+  async function sendMessage(event, close) {
     event.preventDefault()
     const form = event.currentTarget
     const values = new FormData(form)
-    setError('')
+    setMessageError('')
     setMessageResult('')
     setSendingMessage(true)
     try {
       const result = await onSendNotification({ title: values.get('title'), message: values.get('message') })
       setMessageResult(result.recipients ? `Sent to ${result.recipients} student${result.recipients === 1 ? '' : 's'}.` : 'No students received the message.')
       form.reset()
+      close()
     } catch (failure) {
-      setError(failure.message)
+      setMessageError(failure.message)
     } finally {
       setSendingMessage(false)
     }
@@ -556,12 +552,14 @@ export function CohortDetail({ cohort, branches, users, user, onBack, onEdit, on
           </section>
 
           {canSend && <section className="space-y-3">
-            <h2 className="text-sm font-semibold">Message students</h2>
-            <form onSubmit={sendMessage} className="space-y-3 border-y border-hub-line bg-white p-4">
+            <div className="flex flex-wrap items-center justify-between gap-3"><h2 className="text-sm font-semibold">Message students</h2><button type="button" onClick={() => { setMessageError(''); setComposingMessage(true) }} className="inline-flex min-h-10 items-center gap-2 border border-hub-line bg-white px-3 text-sm font-semibold hover:border-hub-purple"><Send size={15} aria-hidden="true" />Compose message</button></div>
+            <p role="status" className="text-xs text-hub-muted">{messageResult}</p>
+            {composingMessage && <Drawer title="Message students" busy={sendingMessage || busy} onClose={() => setComposingMessage(false)}>{(close) => <form onSubmit={(event) => sendMessage(event, close)} className="space-y-4 p-4 sm:p-6">
+              {messageError && <p role="alert" className="border border-red-300 bg-red-50 px-3 py-2 text-sm text-red-900">{messageError}</p>}
               <label className="block text-sm font-medium">Title<input name="title" required maxLength={180} className="mt-1.5 min-h-10 w-full border border-hub-line px-3 text-sm focus:border-hub-purple focus:outline-none" /></label>
               <label className="block text-sm font-medium">Message<textarea name="message" required maxLength={4000} rows={3} className="mt-1.5 w-full resize-y border border-hub-line px-3 py-2 text-sm focus:border-hub-purple focus:outline-none" /></label>
-              <div className="flex flex-wrap items-center justify-between gap-3"><p role="status" className="text-xs text-hub-muted">{messageResult}</p><button type="submit" disabled={sendingMessage || busy} className="inline-flex min-h-10 items-center gap-2 bg-hub-ink px-3 text-sm font-semibold text-white disabled:opacity-50"><Send size={15} aria-hidden="true" />Send message</button></div>
-            </form>
+              <div className="flex justify-end gap-2 border-t border-hub-line pt-4"><button type="button" disabled={sendingMessage || busy} onClick={close} className="min-h-10 px-3 text-sm font-semibold text-hub-muted">Cancel</button><button type="submit" disabled={sendingMessage || busy} className="inline-flex min-h-10 items-center gap-2 bg-hub-ink px-3 text-sm font-semibold text-white disabled:opacity-50"><Send size={15} aria-hidden="true" />Send message</button></div>
+            </form>}</Drawer>}
           </section>}
 
           <section>

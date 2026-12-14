@@ -67,6 +67,7 @@ Build the frontend for production or run its linter with:
 ```sh
 npm run build
 npm run lint
+node --test src/services/api.test.js
 ```
 
 Vite proxies `/api/` requests to `http://127.0.0.1:8000`. Set `VITE_API_PROXY_TARGET` if Django is listening at a different address. The frontend uses session cookies and CSRF protection. For production, serve the frontend and Django API under the same origin, routing `/api/` to Django.
@@ -74,6 +75,10 @@ Vite proxies `/api/` requests to `http://127.0.0.1:8000`. Set `VITE_API_PROXY_TA
 Sign in on the frontend using a Django account or a MembershipHub application account.
 
 Branch administrators can create cohorts, enroll students, and add sessions. Each session can contain a staff-only teaching note, assessments, assignments, and attendance records. Students can see published assessments and activated assignments for their enrolled cohorts.
+
+Branch Admins, Instructors, and Students see an optional Getting started checklist on their dashboard. It records visits to relevant areas, not completion of the underlying tasks. Progress and dismissal are stored per account and role in the current browser; they do not sync across devices and can be cleared with browser data. The checklist can be reopened from the dashboard. Existing users also see it on a browser where it has not been dismissed.
+
+See [Architecture and improvement priorities](docs/architecture.md) for system boundaries, known gaps, and deployment prerequisites. The checked-in Django settings are for local development and are not production-ready.
 
 ## Notifications and PWA
 

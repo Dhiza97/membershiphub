@@ -11,6 +11,9 @@ import {
 	UsersRound,
 } from 'lucide-react'
 import { AppShell } from './components/AppShell.jsx'
+import { Drawer } from './components/Drawer.jsx'
+import { Onboarding } from './components/Onboarding.jsx'
+import { recordOnboardingVisit } from './components/onboardingProgress.js'
 import { LoadingScreen, LoginScreen, MissingCohort } from './components/AuthScreens.jsx'
 import { AccountSecurity, BranchInfo, BranchManager, UserManager } from './pages/AdminScreens.jsx'
 import { CohortBoard, CohortDetail, CohortWizard } from './pages/CohortScreens.jsx'
@@ -241,13 +244,13 @@ export default function App() {
 			: snapshot.cohorts.filter((cohort) => cohort.branch === currentUser.branch)
 	const selectedCohort = snapshot.cohorts.find((cohort) => cohort.id === selectedCohortId)
 
-	async function saveCohort(input) {
+	async function saveCohort(input, close) {
 		const data = await mutate(() => api.saveCohort(input, currentUser), input.status === 'READY' ? 'Cohort marked Ready.' : 'Draft saved.')
 		const saved = input.id
 			? data.cohorts.find((cohort) => cohort.id === input.id)
 			: data.cohorts.reduce((latest, cohort) => cohort.id > latest.id ? cohort : latest, data.cohorts[0])
 		setSelectedCohortId(saved.id)
-		setView('cohort-detail')
+		close()
 	}
 
 	async function updateCohort(input) {
@@ -318,6 +321,7 @@ export default function App() {
 	}
 
 	function navigate(nextView) {
+		recordOnboardingVisit(currentUser, nextView)
 		setAssessmentSession(null)
 		setView(nextView)
 		setSelectedCohortId(null)
@@ -340,11 +344,11 @@ export default function App() {
 			onNavigate={navigate}
 			onSignOut={signOut}
 		>
-			{view === 'dashboard' && <DashboardScreen snapshot={snapshot} user={currentUser} onNavigate={navigate} onOpenCohort={(id) => { setSelectedCohortId(id); setView('cohort-detail') }} onOpenSessions={openCohortSessions} />}
+			{view === 'dashboard' && <DashboardScreen snapshot={snapshot} user={currentUser} onNavigate={navigate} onboarding={<Onboarding key={`${currentUser.id}-${currentUser.application_role}`} user={currentUser} onNavigate={navigate} />} onOpenCohort={(id) => { setSelectedCohortId(id); setView('cohort-detail') }} onOpenSessions={openCohortSessions} />}
 			{view === 'notifications' && <NotificationScreen notifications={notifications} loadError={notificationError} onMarkRead={markNotificationRead} />}
-			{view === 'cohorts' && <CohortBoard cohorts={visibleCohorts} branches={visibleBranches} users={snapshot.users} isSuperAdmin={isSuperAdmin} canCreate={isSuperAdmin || currentUser.application_role === 'BRANCH_ADMIN'} onCreate={() => { setSelectedCohortId(null); setView('cohort-wizard') }} onOpen={(id) => { setSelectedCohortId(id); setView('cohort-detail') }} />}
-			{view === 'cohort-wizard' && <CohortWizard cohort={selectedCohort} branches={visibleBranches} users={snapshot.users} user={currentUser} busy={busy} onCancel={() => setView(selectedCohort ? 'cohort-detail' : 'cohorts')} onSave={saveCohort} />}
-			{view === 'cohort-detail' && selectedCohort && <CohortDetail cohort={selectedCohort} branches={visibleBranches} users={snapshot.users} user={currentUser} busy={busy} onBack={() => setView('cohorts')} onEdit={() => setView('cohort-wizard')} onSessions={() => setView('sessions')} onSave={updateCohort} onSendNotification={(input) => api.sendCohortNotification(selectedCohort.id, input)} onAddStudent={(cohortId, studentId) => mutate(() => api.addStudent(cohortId, studentId, currentUser), 'Student enrolled.')} onRemoveStudent={(cohortId, studentId) => mutate(() => api.removeStudent(cohortId, studentId, currentUser), 'Student removed.')} />}
+			{(view === 'cohorts' || (view === 'cohort-wizard' && !selectedCohort)) && <CohortBoard cohorts={visibleCohorts} branches={visibleBranches} users={snapshot.users} isSuperAdmin={isSuperAdmin} canCreate={isSuperAdmin || currentUser.application_role === 'BRANCH_ADMIN'} onCreate={() => { setSelectedCohortId(null); setView('cohort-wizard') }} onOpen={(id) => { setSelectedCohortId(id); setView('cohort-detail') }} />}
+			{(view === 'cohort-detail' || view === 'cohort-wizard') && selectedCohort && <CohortDetail cohort={selectedCohort} branches={visibleBranches} users={snapshot.users} user={currentUser} busy={busy} onBack={() => setView('cohorts')} onEdit={() => setView('cohort-wizard')} onSessions={() => setView('sessions')} onSave={updateCohort} onSendNotification={(input) => api.sendCohortNotification(selectedCohort.id, input)} onAddStudent={(cohortId, studentId) => mutate(() => api.addStudent(cohortId, studentId, currentUser), 'Student enrolled.')} onRemoveStudent={(cohortId, studentId) => mutate(() => api.removeStudent(cohortId, studentId, currentUser), 'Student removed.')} />}
+			{view === 'cohort-wizard' && <Drawer title={selectedCohort ? 'Edit cohort' : 'Create cohort'} wide busy={busy} onClose={() => setView(selectedCohort ? 'cohort-detail' : 'cohorts')}>{(close) => <div className="p-4 sm:p-6"><CohortWizard cohort={selectedCohort} branches={visibleBranches} users={snapshot.users} user={currentUser} busy={busy} onCancel={close} onSave={(input) => saveCohort(input, close)} /></div>}</Drawer>}
 			{view === 'sessions' && selectedCohort && <SessionManager cohort={selectedCohort} sessions={snapshot.sessions.filter((session) => session.cohort === selectedCohort.id)} assessments={snapshot.assessments} users={snapshot.users} branches={visibleBranches} attendance={snapshot.attendance} attendanceReport={snapshot.attendanceReports.find((report) => report.cohort.id === selectedCohort.id)} currentUser={currentUser} busy={busy} onBack={() => setView('cohort-detail')} onSaveSession={saveSession} onRecordAttendance={recordAttendance} onSaveAssignment={saveSessionAssignment} onCreateAssessment={(sessionId) => { setAssessmentSession({ cohort: selectedCohort.id, session: sessionId }); setView('assessments') }} />}
 			{view === 'assessments' && (currentUser.application_role === 'STUDENT' ? <StudentAssessments snapshot={snapshot} user={currentUser} busy={busy} onAction={assessmentAction} onRefresh={refreshAssessment} /> : <AssessmentManager snapshot={snapshot} user={currentUser} busy={busy} onAction={assessmentAction} initialAssessment={assessmentSession} />)}
 			{view === 'results' && currentUser.application_role !== 'STUDENT' && <ResultsManager snapshot={snapshot} user={currentUser} cohorts={visibleCohorts} busy={busy} onSaveRequirements={saveGraduationRequirements} onFinalize={finalizeGraduationResults} onUploadCertificate={uploadCertificate} />}

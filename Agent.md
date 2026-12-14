@@ -50,16 +50,11 @@ and multiple sessions.
 
 ### Curriculum
 
-The church provides a standardized curriculum. Branches may customize
-selected aspects, subject to rules that still need to be defined.
-
-Plan for curriculum versioning or cohort-specific snapshots so that
-later curriculum changes do not silently alter the requirements of
-ongoing or completed cohorts.
-
-Do not assume which curriculum fields are centrally locked and which are
-branch-editable. Confirm those rules with the project owner before
-implementing customization.
+Curricula are branch-owned. Published curriculum versions are immutable;
+when a cohort with an assigned version becomes Ready, it captures a
+snapshot. A curriculum is not currently required for readiness. The
+current cohort wizard does not select a curriculum. Confirm any future
+centralized curriculum policy with the project owner.
 
 ### Roles
 
@@ -72,14 +67,15 @@ The application roles are:
 4.  **Student** --- access to their own learning, attendance,
     assessments, and results.
 
-Every newly created user defaults to the **Student** role. Only a Super
-Admin can assign or change a user's role to **Branch Admin**, and a
+The model defaults to the **Student** role, while managed account creation
+explicitly selects a role. Only a Super Admin can assign or change a
+user's role to **Branch Admin**, and a
 Branch Admin must be assigned to exactly one branch under the current
 single-role-per-user model. The role assignment must be enforced in
 backend permission checks and must not rely on frontend controls.
 
-The initial Django superuser is a technical administrator account and
-may act as the first Super Admin for setup. Django's technical
+The initial Django superuser is a technical administrator account; use
+the application Super Admin setup command for application access. Django's technical
 `is_superuser` flag and MembershipHub's application roles are distinct
 concerns; the implementation should not treat any `is_staff` or
 `is_superuser` flag alone as a complete role model.
@@ -115,8 +111,7 @@ concerns; the implementation should not treat any `is_staff` or
 
   Version control                     Git and GitHub
 
-  Certificate PDFs                    To be selected; ReportLab or
-                                      WeasyPrint are candidates
+    Certificate PDFs                    ReportLab and uploaded files
 
   Testing                             Django testing tools; pytest may be
                                       introduced later
@@ -163,97 +158,15 @@ when the corresponding feature is ready to be built.
 
 ## 5. Current implementation status
 
-The following setup work has been completed according to the project
-owner's reported terminal output and screenshots:
+The React application and Django API implement accounts, branches, cohorts,
+enrollments, sessions, attendance, assessments, graduation results,
+certificates, notifications and role-specific dashboards. The API also
+contains curriculum versioning. The frontend uses real API data, not a
+mock backend. See `docs/architecture.md` for current boundaries and gaps.
 
--   A Git repository and project directories have been started.
--   A Python virtual environment is being used for the backend.
--   Django and Django REST Framework are installed.
--   PostgreSQL 18.7 is installed and running.
--   The PostgreSQL server connection was confirmed on `localhost`, port
-    `5434`.
--   A PostgreSQL database named `membershiphub_db` and database user
-    named `membershiphub_user` were intended for the project.
--   Django is configured to load database settings from `backend/.env`
-    using `python-dotenv`.
--   Django's database configuration uses PostgreSQL and environment
-    variables.
--   `apps.accounts` and `apps.core` are registered in `INSTALLED_APPS`.
--   A custom user model exists at `apps/accounts/models.py`:
-
-``` python
-from django.contrib.auth.models import AbstractUser
-
-
-class User(AbstractUser):
-    pass
-```
-
--   `AUTH_USER_MODEL = "accounts.User"` is set in Django settings.
--   Initial migrations were successfully created and applied.
--   The custom User model has been registered in
-    `apps/accounts/admin.py` using Django's `UserAdmin`.
--   A superuser account was created and successfully viewed in Django
-    Admin.
-
-### Immediate next task
-
-A health-check API endpoint is being created.
-
-Expected `apps/core/views.py`:
-
-``` python
-from rest_framework.decorators import api_view
-from rest_framework.response import Response
-
-
-@api_view(["GET"])
-def health_check(request):
-    return Response({
-        "status": "ok",
-        "message": "MembershipHub API is running"
-    })
-```
-
-Expected `apps/core/urls.py`:
-
-``` python
-from django.urls import path
-from .views import health_check
-
-
-urlpatterns = [
-    path("health/", health_check, name="health-check"),
-]
-```
-
-Expected `config/urls.py`:
-
-``` python
-from django.contrib import admin
-from django.urls import path, include
-
-
-urlpatterns = [
-    path("admin/", admin.site.urls),
-    path("api/", include("apps.core.urls")),
-]
-```
-
-The intended test URL is:
-
-`http://127.0.0.1:8000/api/health/`
-
-**Known issue to check:** The project owner encountered this error:
-
-``` text
-AssertionError: @api_view expected a list of strings, received set
-```
-
-It was caused by writing `@api_view({"GET"})`. The decorator must
-receive a list or tuple, such as `@api_view(["GET"])`. Do not assume the
-fix has been applied or that the server now starts; ask for or inspect
-the current code/output before proceeding.
+The checked-in Django settings are for development, not production.
+Database connection settings come from `backend/.env`; verify the local
+port rather than assuming a particular installation.
 
 ## 6. MVP scope
 
@@ -270,7 +183,7 @@ The first demonstrable MVP is intended to cover:
 -   Certificate generation.
 -   A basic dashboard.
 
-Potential later features include spreadsheet import, notifications,
+Potential later features include spreadsheet import,
 audit logs, advanced analytics, QR attendance, and richer curriculum
 customization. Do not let these expand the initial MVP without explicit
 prioritization.
@@ -423,9 +336,7 @@ python -m pip install <package>
 python -m pip freeze > requirements.txt
 ```
 
-The PostgreSQL 18 server was confirmed on port `5434`. Keep
-`DB_PORT=5434` in the local environment configuration unless the server
-configuration is deliberately changed and verified.
+Use the PostgreSQL port configured for the local server in `DB_PORT`.
 
 Run frontend commands from `frontend/`:
 

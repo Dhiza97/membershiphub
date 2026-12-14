@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import { Building2, Check, ChevronDown, Pencil, Plus, Search, UserRound } from 'lucide-react'
+import { Drawer } from '../components/Drawer.jsx'
 
 const ROLE_LABELS = {
   SUPER_ADMIN: 'Super Admin',
@@ -80,7 +81,7 @@ export function BranchManager({ branches, users, cohorts, busy, onSave }) {
     setEditing({ name: '', timezone: 'Africa/Accra', is_active: true })
   }
 
-  async function saveBranch(event) {
+  async function saveBranch(event, close) {
     event.preventDefault()
     setError('')
     const formData = new FormData(event.currentTarget)
@@ -91,7 +92,7 @@ export function BranchManager({ branches, users, cohorts, busy, onSave }) {
         timezone: formData.get('timezone'),
         is_active: editing.id ? formData.get('is_active') === 'on' : true,
       })
-      setEditing(null)
+      close()
     } catch (saveError) {
       setError(saveError.message)
     }
@@ -113,30 +114,27 @@ export function BranchManager({ branches, users, cohorts, busy, onSave }) {
           <h1 className="text-2xl font-semibold tracking-tight">Branches</h1>
           <p className="mt-1 text-sm text-hub-muted">{branches.length} locations</p>
         </div>
-        {!editing && <button type="button" onClick={startCreate} className="inline-flex min-h-11 items-center justify-center gap-2 bg-hub-purple px-4 text-sm font-semibold text-white hover:bg-hub-purple-dark"><Plus size={17} aria-hidden="true" />Create branch</button>}
+        <button type="button" onClick={startCreate} className="inline-flex min-h-11 items-center justify-center gap-2 bg-hub-purple px-4 text-sm font-semibold text-white hover:bg-hub-purple-dark"><Plus size={17} aria-hidden="true" />Create branch</button>
       </div>
 
-      {error && <p role="alert" className="border border-red-300 bg-red-50 px-3 py-2 text-sm text-red-900">{error}</p>}
+      {error && !editing && <p role="alert" className="border border-red-300 bg-red-50 px-3 py-2 text-sm text-red-900">{error}</p>}
 
       {editing && (
-        <form onSubmit={saveBranch} className="border-y border-hub-line bg-white p-4 sm:p-5">
-          <div className="flex items-start justify-between gap-4">
-            <div>
-              <h2 className="font-semibold">{editing.id ? 'Edit branch' : 'New branch'}</h2>
-              <p className="mt-1 text-xs text-hub-muted">Branch names must be unique.</p>
-            </div>
-            <button type="button" onClick={() => setEditing(null)} aria-label="Close branch form" className="px-2 py-1 text-sm font-semibold text-hub-muted hover:text-hub-ink">Close</button>
-          </div>
-          <div className="mt-4 grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
+        <Drawer title={editing.id ? 'Edit branch' : 'New branch'} onClose={() => { setEditing(null); setError('') }} busy={busy}>
+        {(close) => <form onSubmit={(event) => saveBranch(event, close)} className="p-4 sm:p-6">
+          <p className="text-xs text-hub-muted">Branch names must be unique.</p>
+          {error && <p role="alert" className="mt-4 border border-red-300 bg-red-50 px-3 py-2 text-sm text-red-900">{error}</p>}
+          <div className="mt-4 grid gap-4 sm:grid-cols-2">
             <FormInput label="Branch name" name="name" required maxLength={150} defaultValue={editing.name} placeholder="e.g. East Legon" />
             <FormInput label="IANA timezone" name="timezone" required maxLength={64} defaultValue={editing.timezone ?? 'Africa/Accra'} placeholder="Africa/Accra" />
           </div>
           {editing.id && <label className="mt-4 inline-flex min-h-10 items-center gap-2 text-sm"><input name="is_active" type="checkbox" defaultChecked={editing.is_active} className="size-4 accent-[#94007e]" />Branch is active</label>}
           <div className="mt-5 flex justify-end gap-2 border-t border-hub-line pt-4">
-            <button type="button" onClick={() => setEditing(null)} className="min-h-10 px-3 text-sm font-semibold text-hub-muted">Cancel</button>
+            <button type="button" onClick={close} disabled={busy} className="min-h-10 px-3 text-sm font-semibold text-hub-muted disabled:opacity-50">Cancel</button>
             <button type="submit" disabled={busy} className="inline-flex min-h-10 items-center gap-2 bg-hub-ink px-4 text-sm font-semibold text-white hover:bg-neutral-700 disabled:opacity-50"><Check size={16} aria-hidden="true" />Save branch</button>
           </div>
-        </form>
+        </form>}
+        </Drawer>
       )}
 
       <div className="hidden overflow-x-auto border border-hub-line bg-white md:block">
@@ -240,7 +238,7 @@ export function UserManager({ users, branches, currentUser, busy, onSave }) {
     })
   }
 
-  async function saveUser(event) {
+  async function saveUser(event, close) {
     event.preventDefault()
     setError('')
     const formData = new FormData(event.currentTarget)
@@ -258,7 +256,7 @@ export function UserManager({ users, branches, currentUser, busy, onSave }) {
         branch: isOrganizationAccount ? undefined : isSuperAdmin ? Number(formData.get('branch')) : currentUser.branch,
         is_active: formData.get('is_active') === 'on',
       })
-      setEditing(null)
+      close()
     } catch (saveError) {
       setError(saveError.message)
     }
@@ -268,18 +266,17 @@ export function UserManager({ users, branches, currentUser, busy, onSave }) {
     <section className="space-y-5">
       <div className="flex flex-col justify-between gap-4 border-b border-hub-line pb-5 sm:flex-row sm:items-end">
         <div><h1 className="text-2xl font-semibold tracking-tight">People</h1><p className="mt-1 text-sm text-hub-muted">{visibleUsers.length} accounts{!isSuperAdmin && ' in your branch'}</p></div>
-        {!editing && <button type="button" onClick={createUser} className="inline-flex min-h-11 items-center justify-center gap-2 bg-hub-purple px-4 text-sm font-semibold text-white hover:bg-hub-purple-dark"><Plus size={17} aria-hidden="true" />Register account</button>}
+        <button type="button" onClick={createUser} className="inline-flex min-h-11 items-center justify-center gap-2 bg-hub-purple px-4 text-sm font-semibold text-white hover:bg-hub-purple-dark"><Plus size={17} aria-hidden="true" />Register account</button>
       </div>
 
-      {error && <p role="alert" className="border border-red-300 bg-red-50 px-3 py-2 text-sm text-red-900">{error}</p>}
+      {error && !editing && <p role="alert" className="border border-red-300 bg-red-50 px-3 py-2 text-sm text-red-900">{error}</p>}
 
       {editing && (
-        <form onSubmit={saveUser} className="border-y border-hub-line bg-white p-4 sm:p-5">
-          <div className="flex items-start justify-between gap-4">
-            <div><h2 className="font-semibold">{editing.id ? `Edit ${nameOf(editing)}` : 'Register an account'}</h2><p className="mt-1 text-xs text-hub-muted">{editing.id ? 'Changes apply to this account only.' : 'The account will be assigned to your selected branch.'}</p></div>
-            <button type="button" onClick={() => setEditing(null)} className="px-2 py-1 text-sm font-semibold text-hub-muted">Close</button>
-          </div>
-          <div className="mt-4 grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
+        <Drawer title={editing.id ? `Edit ${nameOf(editing)}` : 'Register an account'} onClose={() => { setEditing(null); setError('') }} busy={busy}>
+        {(close) => <form onSubmit={(event) => saveUser(event, close)} className="p-4 sm:p-6">
+          <p className="text-xs text-hub-muted">{editing.id ? 'Changes apply to this account only.' : 'The account will be assigned to your selected branch.'}</p>
+          {error && <p role="alert" className="mt-4 border border-red-300 bg-red-50 px-3 py-2 text-sm text-red-900">{error}</p>}
+          <div className="mt-4 grid gap-4 sm:grid-cols-2">
             {!editing.id && <FormInput label="Username" name="username" required minLength={1} maxLength={150} placeholder="username" />}
             <FormInput label="First name" name="first_name" defaultValue={editing.first_name} maxLength={150} />
             <FormInput label="Last name" name="last_name" defaultValue={editing.last_name} maxLength={150} />
@@ -310,10 +307,11 @@ export function UserManager({ users, branches, currentUser, busy, onSave }) {
           </div>
           {editing.id && <label className="mt-4 inline-flex min-h-10 items-center gap-2 text-sm"><input name="is_active" type="checkbox" defaultChecked={editing.is_active} className="size-4 accent-[#94007e]" />Account is active</label>}
           <div className="mt-5 flex justify-end gap-2 border-t border-hub-line pt-4">
-            <button type="button" onClick={() => setEditing(null)} className="min-h-10 px-3 text-sm font-semibold text-hub-muted">Cancel</button>
+            <button type="button" onClick={close} disabled={busy} className="min-h-10 px-3 text-sm font-semibold text-hub-muted disabled:opacity-50">Cancel</button>
             <button type="submit" disabled={busy} className="inline-flex min-h-10 items-center gap-2 bg-hub-ink px-4 text-sm font-semibold text-white hover:bg-neutral-700 disabled:opacity-50"><Check size={16} aria-hidden="true" />Save account</button>
           </div>
-        </form>
+        </form>}
+        </Drawer>
       )}
 
       <div className="flex flex-col gap-3 md:flex-row">

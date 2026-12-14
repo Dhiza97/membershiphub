@@ -6,14 +6,77 @@ import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { createServer } from 'vite'
 import { api } from './api.js'
+import { readProgress, recordOnboardingVisit, writeProgress } from '../components/onboardingProgress.js'
 import viteConfig from '../../vite.config.js'
 
 const originalFetch = globalThis.fetch
 const originalDocument = globalThis.document
+const originalWindow = globalThis.window
 
 afterEach(() => {
   globalThis.fetch = originalFetch
   globalThis.document = originalDocument
+  globalThis.window = originalWindow
+})
+
+test('onboarding tracks relevant visits separately by account and role', () => {
+  const storage = new Map()
+  globalThis.window = { localStorage: { getItem: (key) => storage.get(key) ?? null, setItem: (key, value) => storage.set(key, value) } }
+  const student = { id: 1, application_role: 'STUDENT' }
+  const instructor = { id: 1, application_role: 'INSTRUCTOR' }
+  const otherStudent = { id: 2, application_role: 'STUDENT' }
+  recordOnboardingVisit(student, 'assessments')
+  recordOnboardingVisit(student, 'assessments')
+  recordOnboardingVisit(student, 'users')
+  assert.deepEqual(readProgress(student), { visited: ['assessments'], dismissed: false })
+  assert.deepEqual(readProgress(instructor), { visited: [], dismissed: false })
+  assert.deepEqual(readProgress(otherStudent), { visited: [], dismissed: false })
+  writeProgress(student, { visited: ['assessments'], dismissed: true })
+  recordOnboardingVisit(student, 'certificates')
+  assert.deepEqual(readProgress(student), { visited: ['assessments', 'certificates'], dismissed: true })
+})
+
+test('onboarding tolerates malformed or unavailable browser storage', () => {
+  const student = { id: 1, application_role: 'STUDENT' }
+  globalThis.window = { localStorage: { getItem: () => '{', setItem: () => { throw new Error('unavailable') } } }
+  assert.deepEqual(readProgress(student), { visited: [], dismissed: false })
+  assert.doesNotThrow(() => recordOnboardingVisit(student, 'assessments'))
+})
+
+test('onboarding renders the appropriate checklist for each supported role', async () => {
+  globalThis.window = { localStorage: { getItem: () => null } }
+  const server = await createServer({ server: { middlewareMode: true }, appType: 'custom' })
+  try {
+    const { Onboarding } = await server.ssrLoadModule('/src/components/Onboarding.jsx')
+    for (const [role, label] of [['BRANCH_ADMIN', 'Review your branch'], ['INSTRUCTOR', 'Explore your cohorts'], ['STUDENT', 'Explore your assessments']]) {
+      const markup = renderToStaticMarkup(createElement(Onboarding, { user: { id: 1, application_role: role } }))
+      assert.match(markup, /0 of 3 areas visited/)
+      assert.ok(markup.includes(label))
+    }
+    assert.equal(renderToStaticMarkup(createElement(Onboarding, { user: { id: 1, application_role: 'SUPER_ADMIN' } })), '')
+  } finally {
+    await server.close()
+  }
+})
+
+test('assessment editing renders a labelled drawer without removing the list', async () => {
+  const server = await createServer({ server: { middlewareMode: true }, appType: 'custom' })
+  try {
+    const { AssessmentManager } = await server.ssrLoadModule('/src/pages/AssessmentScreens.jsx')
+    const markup = renderToStaticMarkup(createElement(AssessmentManager, {
+      snapshot: { cohorts: [], assessments: [], sessions: [], attempts: [], questions: [] },
+      user: { id: 1, application_role: 'SUPER_ADMIN' },
+      busy: false,
+      onAction: () => {},
+      initialAssessment: {},
+    }))
+    assert.match(markup, /<dialog[^>]*aria-labelledby=/)
+    assert.match(markup, /New assessment/)
+    assert.match(markup, /No assessments yet/)
+    assert.match(markup, /Close drawer/)
+  } finally {
+    await server.close()
+  }
 })
 
 function json(value, status = 200) {

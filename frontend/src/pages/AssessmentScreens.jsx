@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { ArrowLeft, ClipboardList, Plus, Trash2 } from "lucide-react";
+import { Drawer } from "../components/Drawer.jsx";
 
 const inputClass =
   "mt-1 min-h-10 w-full border border-hub-line bg-white px-3 text-sm text-hub-ink";
@@ -59,8 +60,10 @@ export function AssessmentManager({ snapshot, user, busy, onAction, initialAsses
     }
   }
 
-  if (editingAssessment)
-    return (
+  const editor = editingAssessment && (
+      <Drawer title={editingAssessment.id ? "Edit assessment" : "New assessment"} wide busy={busy} onClose={() => { setEditingAssessment(null); setError(""); }}>
+      {(close) =>
+      <div className="p-4 sm:p-6">
       <AssessmentEditor
         assessment={editingAssessment}
         cohorts={cohorts}
@@ -68,10 +71,7 @@ export function AssessmentManager({ snapshot, user, busy, onAction, initialAsses
         user={user}
         busy={busy}
         error={error}
-        onCancel={() => {
-          setEditingAssessment(null);
-          setError("");
-        }}
+        onCancel={close}
         onCreateQuestion={async (value, branch) => {
           const existingIds = new Set(snapshot.questions.map((question) => question.id));
           const updated = await act("saveQuestion", { ...value, branch });
@@ -79,9 +79,11 @@ export function AssessmentManager({ snapshot, user, busy, onAction, initialAsses
           return updated.questions.find((question) => !existingIds.has(question.id)) ?? null;
         }}
         onSave={async (value) => {
-          if (await act("saveAssessment", value)) setEditingAssessment(null);
+          if (await act("saveAssessment", value)) close();
         }}
       />
+      </div>}
+      </Drawer>
     );
   if (review) {
     const attempts = snapshot.attempts.filter(
@@ -207,6 +209,7 @@ export function AssessmentManager({ snapshot, user, busy, onAction, initialAsses
         </button>
       </div>
       <ErrorMessage message={error} />
+      {editor}
       <div className="divide-y divide-hub-line border-y border-hub-line bg-white">
           {assessments.length ? (
             assessments.map((assessment) => (
@@ -490,14 +493,14 @@ function AssessmentEditor({
       ),
     }));
   }
-  async function addQuestionToAssessment(question) {
+  async function addQuestionToAssessment(question, close) {
     const created = await onCreateQuestion(question, branch);
     if (!created) return;
     setForm((current) => ({
       ...current,
       questions: [...current.questions, { ...created, points: 1, time_limit_seconds: 60 }],
     }));
-    setAddingQuestion(false);
+    close();
   }
   return (
     <div className="max-w-3xl space-y-5">
@@ -508,17 +511,6 @@ function AssessmentEditor({
           onSave(form);
         }}
       >
-      <button
-        type="button"
-        onClick={onCancel}
-        className="flex items-center gap-2 text-sm font-semibold text-hub-purple"
-      >
-        <ArrowLeft size={16} />
-        Assessments
-      </button>
-      <h1 className="text-2xl font-semibold">
-        {assessment.id ? "Edit draft" : "New assessment"}
-      </h1>
       <ErrorMessage message={error} />
       <div className="space-y-4 border-y border-hub-line bg-white p-5">
         <Field label="Title">
@@ -722,15 +714,20 @@ function AssessmentEditor({
       </div>
       </form>
       {addingQuestion && (
+        <Drawer title="Add question" busy={busy} onClose={() => setAddingQuestion(false)}>
+        {(close) =>
+        <div className="p-4 sm:p-6">
         <QuestionEditor
           question={{}}
           user={user}
           busy={busy}
           error={error}
           branchId={branch}
-          onCancel={() => setAddingQuestion(false)}
-          onSave={addQuestionToAssessment}
+          onCancel={close}
+          onSave={(question) => addQuestionToAssessment(question, close)}
         />
+        </div>}
+        </Drawer>
       )}
     </div>
   );

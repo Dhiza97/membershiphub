@@ -6,6 +6,7 @@ import {
   ClipboardCheck,
   Plus,
 } from 'lucide-react'
+import { Drawer } from '../components/Drawer.jsx'
 
 const SESSION_STATUS = {
   SCHEDULED: 'Scheduled',
@@ -80,13 +81,12 @@ export function SessionManager({ cohort, sessions, assessments, users, branches,
     students: attendanceReport.students.map((row) => ({ studentId: row.student.id, attended: row.attended_sessions, excused: row.excused_sessions, completedSessions: row.completed_sessions, denominator: row.completed_sessions - row.excused_sessions, percentage: row.attendance_percentage })),
   }
 
-  async function saveSession(input) {
+  async function saveSession(input, close) {
     setError('')
     try {
       const saved = await onSaveSession({ ...input, cohort: cohort.id })
       setSelectedSessionId(saved.id)
-      setCreating(false)
-      setEditingSession(null)
+      close()
     } catch (saveError) {
       setError(saveError.message)
       throw saveError
@@ -114,9 +114,9 @@ export function SessionManager({ cohort, sessions, assessments, users, branches,
         {!selectedSession && !showReport && canEdit && <div className="flex flex-wrap gap-2"><button type="button" onClick={() => setShowReport(true)} className="inline-flex min-h-10 items-center gap-2 border border-hub-line bg-white px-3 text-sm font-semibold hover:border-hub-purple"><ClipboardCheck size={16} aria-hidden="true" />Attendance report</button><button type="button" onClick={() => { setError(''); setEditingSession(null); setCreating(true) }} className="inline-flex min-h-10 items-center gap-2 bg-hub-purple px-3 text-sm font-semibold text-white hover:bg-hub-purple-dark"><Plus size={16} aria-hidden="true" />New session</button></div>}
       </div>
       <p className="text-xs text-hub-muted">Times shown in {branch?.timezone}. Instructor: {instructor?.first_name} {instructor?.last_name}</p>
-      {error && <p role="alert" className="border border-red-300 bg-red-50 px-3 py-2 text-sm text-red-900">{error}</p>}
+      {error && !creating && <p role="alert" className="border border-red-300 bg-red-50 px-3 py-2 text-sm text-red-900">{error}</p>}
 
-      {creating && <SessionEditor session={editingSession} busy={busy} branch={branch} cohort={cohort} onCancel={() => { setCreating(false); setEditingSession(null) }} onSave={saveSession} />}
+      {creating && <Drawer title={editingSession ? 'Edit session' : 'New session'} busy={busy} onClose={() => { setCreating(false); setEditingSession(null); setError('') }}>{(close) => <SessionEditor session={editingSession} busy={busy} branch={branch} cohort={cohort} onCancel={close} onSave={(input) => saveSession(input, close)} />}</Drawer>}
 
       {selectedSession && (
         <SessionWorkspace
@@ -128,7 +128,7 @@ export function SessionManager({ cohort, sessions, assessments, users, branches,
           assessments={assessments.filter((assessment) => assessment.session === selectedSession.id)}
           canEdit={canEdit}
           busy={busy}
-          onEdit={() => { setEditingSession(selectedSession); setCreating(true); setSelectedSessionId(null) }}
+          onEdit={() => { setError(''); setEditingSession(selectedSession); setCreating(true) }}
           onRecord={(studentId, input) => record(selectedSession.id, studentId, input)}
           onSaveAssignment={(input) => onSaveAssignment(cohort.id, selectedSession.id, input)}
           onCreateAssessment={() => onCreateAssessment(selectedSession.id)}
@@ -137,7 +137,7 @@ export function SessionManager({ cohort, sessions, assessments, users, branches,
 
       {showReport && report && <AttendanceReport cohort={cohort} sessions={sessions} users={users} report={report} attendance={attendance} />}
 
-      {!selectedSession && !showReport && !creating && (
+      {!selectedSession && !showReport && (
         <div className="divide-y divide-hub-line border-y border-hub-line bg-white">
           {orderedSessions.map((session) => {
             const records = attendance.filter((record) => record.session === session.id)
@@ -183,8 +183,8 @@ function SessionEditor({ session, cohort, branch, busy, onCancel, onSave }) {
   }
 
   return (
-    <form onSubmit={submit} className="space-y-4 border-y border-hub-line bg-white p-4 sm:p-5">
-      <div className="flex items-start justify-between gap-4"><div><h2 className="font-semibold">{session ? 'Edit session' : 'New session'}</h2><p className="mt-1 text-xs text-hub-muted">Local time zone: {branch?.timezone}</p></div><button type="button" onClick={onCancel} className="px-2 py-1 text-sm font-semibold text-hub-muted">Close</button></div>
+    <form onSubmit={submit} className="space-y-4 p-4 sm:p-6">
+      <p className="text-xs text-hub-muted">Local time zone: {branch?.timezone}</p>
       {error && <p role="alert" className="border border-red-300 bg-red-50 px-3 py-2 text-sm text-red-900">{error}</p>}
       <div className="grid gap-4 sm:grid-cols-2">
         <Field label="Session title" name="title" required maxLength={180} defaultValue={session?.title ?? ''} placeholder="e.g. Welcome and belonging" />
@@ -203,6 +203,7 @@ function SessionEditor({ session, cohort, branch, busy, onCancel, onSave }) {
 function SessionWorkspace({ session, cohort, users, attendance, assessments, canEdit, busy, onEdit, onRecord, onSaveAssignment, onCreateAssessment }) {
   const [recordError, setRecordError] = useState('')
   const [assignmentError, setAssignmentError] = useState('')
+  const [creatingAssignment, setCreatingAssignment] = useState(false)
   const records = new Map(attendance.map((record) => [record.student, record]))
   const enrolledStudents = cohort.students.map((id) => users.find((user) => user.id === id)).filter(Boolean)
   const counts = attendanceCounts(attendance)
@@ -216,7 +217,7 @@ function SessionWorkspace({ session, cohort, users, attendance, assessments, can
     }
   }
 
-  async function createAssignment(event) {
+  async function createAssignment(event, close) {
     event.preventDefault()
     const form = event.currentTarget
     const values = new FormData(form)
@@ -224,6 +225,7 @@ function SessionWorkspace({ session, cohort, users, attendance, assessments, can
     try {
       await onSaveAssignment({ title: values.get('title'), instructions: values.get('instructions'), due_date: values.get('due_date') || null })
       form.reset()
+      close()
     } catch (error) { setAssignmentError(error.message) }
   }
 
@@ -241,7 +243,12 @@ function SessionWorkspace({ session, cohort, users, attendance, assessments, can
       </div>
       <section className="space-y-3 border-y border-hub-line bg-white px-4 py-4"><h2 className="text-sm font-semibold">Teaching note</h2><p className="whitespace-pre-wrap text-sm leading-6">{session.teaching_note || 'No teaching note added.'}</p></section>
       <section className="space-y-3"><div className="flex flex-wrap items-center justify-between gap-3"><h2 className="text-sm font-semibold">Assessments</h2>{canEdit && <button type="button" onClick={onCreateAssessment} className="inline-flex min-h-9 items-center gap-2 border border-hub-line bg-white px-3 text-sm font-semibold hover:border-hub-purple"><Plus size={15} aria-hidden="true" />Add assessment</button>}</div>{assessments.length ? <ul className="divide-y divide-hub-line border-y border-hub-line bg-white">{assessments.map((assessment) => <li key={assessment.id} className="flex justify-between gap-3 px-4 py-3 text-sm"><span>{assessment.title}</span><span className="text-xs text-hub-muted">{assessment.status === 'PUBLISHED' ? 'Published' : 'Draft'}</span></li>)}</ul> : <p className="text-sm text-hub-muted">No assessments for this session.</p>}</section>
-      <section className="space-y-3"><h2 className="text-sm font-semibold">Assignments</h2>{assignmentError && <p role="alert" className="text-sm text-red-800">{assignmentError}</p>}{canEdit && <form onSubmit={createAssignment} className="grid gap-3 border-y border-hub-line bg-white p-4 sm:grid-cols-2"><Field label="Title" name="title" required maxLength={180} /><Field label="Due date" name="due_date" type="date" /><label className="block text-sm font-medium sm:col-span-2">Instructions<textarea name="instructions" rows={3} className="mt-1.5 w-full border border-hub-line px-3 py-2 text-sm" /></label><div className="sm:col-span-2"><button type="submit" disabled={busy} className="min-h-10 bg-hub-ink px-3 text-sm font-semibold text-white disabled:opacity-50">Create assignment</button></div></form>}{(session.assignments ?? []).length ? <ul className="divide-y divide-hub-line border-y border-hub-line bg-white">{session.assignments.map((assignment) => <li key={assignment.id} className="flex flex-wrap items-center justify-between gap-3 px-4 py-3"><div><p className="text-sm font-semibold">{assignment.title}</p><p className="mt-1 whitespace-pre-wrap text-xs text-hub-muted">{assignment.instructions}</p></div>{canEdit && <button type="button" disabled={busy} aria-pressed={assignment.is_active} onClick={() => toggleAssignment(assignment)} className="min-h-9 border border-hub-line px-3 text-xs font-semibold hover:border-hub-purple disabled:opacity-50">{assignment.is_active ? 'Hide from students' : 'Activate for students'}</button>}</li>)}</ul> : <p className="text-sm text-hub-muted">No assignments for this session.</p>}</section>
+      <section className="space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-3"><h2 className="text-sm font-semibold">Assignments</h2>{canEdit && <button type="button" onClick={() => { setAssignmentError(''); setCreatingAssignment(true) }} className="inline-flex min-h-9 items-center gap-2 border border-hub-line bg-white px-3 text-sm font-semibold hover:border-hub-purple"><Plus size={15} aria-hidden="true" />Add assignment</button>}</div>
+        {assignmentError && !creatingAssignment && <p role="alert" className="text-sm text-red-800">{assignmentError}</p>}
+        {creatingAssignment && <Drawer title="New assignment" busy={busy} onClose={() => { setCreatingAssignment(false); setAssignmentError('') }}>{(close) => <form onSubmit={(event) => createAssignment(event, close)} className="grid gap-4 p-4 sm:p-6">{assignmentError && <p role="alert" className="text-sm text-red-800">{assignmentError}</p>}<Field label="Title" name="title" required maxLength={180} /><Field label="Due date" name="due_date" type="date" /><label className="block text-sm font-medium">Instructions<textarea name="instructions" rows={3} className="mt-1.5 w-full border border-hub-line px-3 py-2 text-sm" /></label><div className="flex justify-end gap-2 border-t border-hub-line pt-4"><button type="button" onClick={close} disabled={busy} className="min-h-10 px-3 text-sm font-semibold text-hub-muted disabled:opacity-50">Cancel</button><button type="submit" disabled={busy} className="min-h-10 bg-hub-ink px-3 text-sm font-semibold text-white disabled:opacity-50">Create assignment</button></div></form>}</Drawer>}
+        {(session.assignments ?? []).length ? <ul className="divide-y divide-hub-line border-y border-hub-line bg-white">{session.assignments.map((assignment) => <li key={assignment.id} className="flex flex-wrap items-center justify-between gap-3 px-4 py-3"><div><p className="text-sm font-semibold">{assignment.title}</p><p className="mt-1 whitespace-pre-wrap text-xs text-hub-muted">{assignment.instructions}</p></div>{canEdit && <button type="button" disabled={busy} aria-pressed={assignment.is_active} onClick={() => toggleAssignment(assignment)} className="min-h-9 border border-hub-line px-3 text-xs font-semibold hover:border-hub-purple disabled:opacity-50">{assignment.is_active ? 'Hide from students' : 'Activate for students'}</button>}</li>)}</ul> : <p className="text-sm text-hub-muted">No assignments for this session.</p>}
+      </section>
       {recordError && <p role="alert" className="border border-red-300 bg-red-50 px-3 py-2 text-sm text-red-900">{recordError}</p>}
       <div className="flex flex-wrap items-end justify-between gap-3"><div><h2 className="text-sm font-semibold">Attendance</h2><p className="mt-1 text-xs text-hub-muted">{attendance.length} of {enrolledStudents.length} students recorded</p></div><div className="flex flex-wrap gap-2 text-xs"><CountLabel value={counts.present} label="Present" /><CountLabel value={counts.late} label="Late" /><CountLabel value={counts.absent} label="Absent" /><CountLabel value={counts.excused} label="Excused" /></div></div>
       <div className="hidden overflow-x-auto border border-hub-line bg-white md:block"><table className="w-full min-w-[700px] table-fixed border-collapse text-left"><thead className="bg-hub-ink text-xs uppercase text-white"><tr><th className="w-[32%] px-4 py-3 font-semibold">Student</th><th className="w-[28%] px-4 py-3 font-semibold">Attendance</th><th className="w-[40%] px-4 py-3 font-semibold">Note</th></tr></thead><tbody>{enrolledStudents.map((student) => <AttendanceRow key={student.id} student={student} record={records.get(student.id)} editable={canEdit && session.status !== 'CANCELLED'} busy={busy} onSave={saveRecord} />)}</tbody></table></div>

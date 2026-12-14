@@ -113,7 +113,7 @@ The palette pairs a saturated membership purple with near-black ink, a clean whi
 
 ## Layout
 
-At desktop widths, a 236px navigation rail sits beside a flexible work area. The content is capped at 1500px; dense tables use stable column tracks, tabular counts, and fixed headers. The page header remains available while content scrolls. On small screens, the rail becomes horizontal navigation and table rows become full-width stacked buttons; forms move to a single column. Controls keep a minimum 40px height, with primary actions at 44px.
+At desktop widths, a collapsible 236px dark navigation rail sits beside a flexible work area. The dashboard uses a narrower centered content column; other content is capped at 1500px. Dense tables use stable column tracks, tabular counts, and fixed headers. The page header remains available while content scrolls. On small screens, the rail becomes horizontal navigation and table rows become full-width stacked buttons; forms move to a single column. Controls keep a minimum 40px height, with primary actions at 44px.
 
 Spacing follows a compact administrative rhythm: related controls sit close, while sections are separated by a larger vertical interval. The cohort wizard uses a four-step progress rail on desktop and a two-column step selector on narrow screens.
 
@@ -152,9 +152,13 @@ Buttons, fields, tables, and navigation use square corners (0px radius). Status 
 - **Error / Disabled:** Errors use a pale red field and explicit recovery copy; disabled controls retain their layout and reduce contrast.
 
 ### Navigation
-- **Desktop:** Fixed white rail with a purple rectangular active row and an organization or branch context label.
+- **Desktop:** Near-black grouped rail with a dark active row, yellow icon and marker, and an expand/collapse control. Organization or branch context appears in the white top bar.
 - **Mobile:** Horizontally scrollable row of compact text-and-icon actions.
 - **Account context:** Current role and identity remain in the rail on desktop; the mobile header keeps a compact sign-out action.
+
+### Editing Drawers
+- **Placement:** Create and edit workflows open in a full-height drawer from the right, retaining the current workspace behind it. Wider workflows use a wider drawer; on small screens it fills the viewport.
+- **Interaction:** Use a labelled modal dialog with a visible close control, Escape dismissal, focus restoration, and errors inside the drawer. Respect reduced-motion preferences.
 
 ### Status Board
 - **Character:** Fixed columns keep cohort, branch where authorized, instructor, student count, dates, and status aligned for comparison.
