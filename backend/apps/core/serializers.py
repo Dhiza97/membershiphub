@@ -8,10 +8,12 @@ from django.urls import reverse
 from rest_framework import serializers
 
 from apps.accounts.models import User
+from .grading import normalize_answer
 
 from .models import (
     Branch,
     Cohort,
+    Program,
     CurriculumAssignment,
     Curriculum,
     CurriculumLesson,
@@ -67,6 +69,46 @@ class BranchSerializer(serializers.ModelSerializer):
         except ZoneInfoNotFoundError as error:
             raise serializers.ValidationError("Enter a valid IANA timezone.") from error
         return value
+
+
+class ProgramSerializer(serializers.ModelSerializer):
+    branch = serializers.PrimaryKeyRelatedField(queryset=Branch.objects.all(), required=False, allow_null=True)
+    branch_name = serializers.CharField(source="branch.name", read_only=True, allow_null=True)
+
+    class Meta:
+        model = Program
+        fields = ("id", "name", "description", "branch", "branch_name", "is_active", "created_at", "updated_at")
+        read_only_fields = ("id", "branch_name", "created_at", "updated_at")
+
+    def validate_name(self, value):
+        name = value.strip()
+        if not name:
+            raise serializers.ValidationError("Program name cannot be blank.")
+        return name
+
+    def validate(self, attrs):
+        actor = self.context["request"].user
+        current_branch = self.instance.branch if self.instance else None
+        branch = attrs.get("branch", current_branch)
+        if actor.is_branch_admin():
+            if actor.branch is None or not actor.branch.is_active:
+                raise serializers.ValidationError("The Branch Admin needs an active assigned branch.")
+            if self.instance and current_branch != actor.branch:
+                raise serializers.ValidationError({"branch": "Branch Admins cannot edit global or other branches' programs."})
+            if "branch" in attrs and branch != actor.branch:
+                raise serializers.ValidationError({"branch": "Branch Admins can only manage programs in their assigned branch."})
+            branch = actor.branch
+            attrs["branch"] = branch
+        if self.instance and branch != current_branch:
+            raise serializers.ValidationError({"branch": "A program's ownership cannot be changed."})
+        if self.instance is None and branch is not None and not branch.is_active:
+            raise serializers.ValidationError({"branch": "Programs cannot be created for inactive branches."})
+        duplicate = Program.objects.filter(branch=branch, name__iexact=attrs.get("name", self.instance.name if self.instance else ""))
+        if self.instance:
+            duplicate = duplicate.exclude(pk=self.instance.pk)
+        if duplicate.exists():
+            raise serializers.ValidationError({"name": "A program with this name already exists in this scope."})
+        return attrs
 
 
 class CurriculumSerializer(serializers.ModelSerializer):
@@ -266,12 +308,19 @@ class CohortSerializer(serializers.ModelSerializer):
     branch = serializers.PrimaryKeyRelatedField(
         queryset=Branch.objects.all(),
         required=False,
+        allow_null=True,
     )
     instructor = serializers.PrimaryKeyRelatedField(
         queryset=User.objects.all(),
         required=False,
         allow_null=True,
     )
+    program = serializers.PrimaryKeyRelatedField(queryset=Program.objects.all(), required=False, allow_null=True)
+    participating_branches = serializers.PrimaryKeyRelatedField(
+        queryset=Branch.objects.filter(is_active=True), many=True, required=False,
+    )
+    participating_branch_details = serializers.SerializerMethodField()
+    program_name = serializers.CharField(source="program.name", read_only=True, allow_null=True)
     curriculum_version = serializers.PrimaryKeyRelatedField(
         queryset=CurriculumVersion.objects.filter(
             status=CurriculumVersion.Status.PUBLISHED,
@@ -285,7 +334,7 @@ class CohortSerializer(serializers.ModelSerializer):
         required=False,
         allow_null=True,
     )
-    branch_name = serializers.CharField(source="branch.name", read_only=True)
+    branch_name = serializers.CharField(source="branch.name", read_only=True, allow_null=True)
     instructor_name = serializers.SerializerMethodField()
     curriculum_name = serializers.SerializerMethodField()
     curriculum_title = serializers.SerializerMethodField()
@@ -301,6 +350,12 @@ class CohortSerializer(serializers.ModelSerializer):
             "id",
             "branch",
             "branch_name",
+            "is_shared",
+            "participating_branches",
+            "participating_branch_details",
+            "timezone",
+            "program",
+            "program_name",
             "name",
             "description",
             "start_date",
@@ -323,6 +378,8 @@ class CohortSerializer(serializers.ModelSerializer):
         read_only_fields = (
             "id",
             "branch_name",
+            "participating_branch_details",
+            "program_name",
             "instructor_name",
             "curriculum_name",
             "curriculum_title",
@@ -339,6 +396,9 @@ class CohortSerializer(serializers.ModelSerializer):
         if obj.instructor is None:
             return None
         return obj.instructor.get_full_name() or obj.instructor.username
+
+    def get_participating_branch_details(self, obj):
+        return [{"id": branch.pk, "name": branch.name} for branch in obj.participating_branches.all()]
 
     def get_curriculum_name(self, obj):
         version = obj.curriculum_version
@@ -363,6 +423,7 @@ class CohortSerializer(serializers.ModelSerializer):
                 "username": enrollment.student.username,
                 "first_name": enrollment.student.first_name,
                 "last_name": enrollment.student.last_name,
+                "branch": enrollment.student.branch_id,
             }
             for enrollment in obj.enrollments.all()
         ]
@@ -379,6 +440,7 @@ class CohortSerializer(serializers.ModelSerializer):
         creating = self.instance is None
         current_branch = self.instance.branch if self.instance else None
         branch = attrs.get("branch", current_branch)
+        is_shared = attrs.get("is_shared", self.instance.is_shared if self.instance else False)
 
         if actor.is_branch_admin():
             assigned_branch = actor.branch
@@ -394,24 +456,58 @@ class CohortSerializer(serializers.ModelSerializer):
             else:
                 attrs.pop("branch", None)
                 branch = current_branch
+        elif creating and is_shared:
+            if branch is not None:
+                raise serializers.ValidationError({"branch": "A shared cohort does not have a host branch."})
+            attrs["branch"] = None
         elif creating:
             if branch is None:
                 raise serializers.ValidationError({"branch": "A branch is required."})
             if not branch.is_active:
                 raise serializers.ValidationError({"branch": "Cohorts cannot be created for inactive branches."})
             attrs["branch"] = branch
-        elif branch is not None and branch.pk != current_branch.pk:
+        elif branch != current_branch:
             raise serializers.ValidationError({
                 "branch": "A cohort cannot be moved to another branch."
             })
 
+        program = attrs.get("program", self.instance.program if self.instance else None)
+        if program is not None:
+            if program.branch_id is not None and program.branch_id != (branch.pk if branch else None):
+                raise serializers.ValidationError({"program": "Choose a global program or one from this branch."})
+            if not program.is_active and (self.instance is None or program.pk != self.instance.program_id):
+                raise serializers.ValidationError({"program": "Choose an active program."})
+        if self.instance and self.instance.status != Cohort.Status.DRAFT and program != self.instance.program:
+            raise serializers.ValidationError({"program": "A cohort's program cannot change after it leaves Draft."})
+
+        selected_branches = attrs.get("participating_branches")
+        if self.instance:
+            if is_shared != self.instance.is_shared:
+                raise serializers.ValidationError({"is_shared": "A cohort's sharing scope cannot be changed after creation."})
+            if selected_branches is not None and {item.pk for item in selected_branches} != set(self.instance.participating_branches.values_list("pk", flat=True)):
+                raise serializers.ValidationError({"participating_branches": "Participating branches cannot be changed after creation."})
+            if is_shared and attrs.get("timezone", self.instance.timezone) != self.instance.timezone:
+                raise serializers.ValidationError({"timezone": "A shared cohort's timezone cannot be changed after creation."})
+        if is_shared:
+            if not actor.is_super_admin() and creating:
+                raise serializers.ValidationError({"is_shared": "Only Super Admins can create shared cohorts."})
+            if program is None or program.branch_id is not None:
+                raise serializers.ValidationError({"program": "A shared cohort requires an organization-wide program."})
+            if creating and (selected_branches is None or len({item.pk for item in selected_branches}) < 2):
+                raise serializers.ValidationError({"participating_branches": "Select at least two active branches."})
+            cohort_timezone = attrs.get("timezone", self.instance.timezone if self.instance else "")
+            try:
+                ZoneInfo(cohort_timezone)
+            except (ValueError, ZoneInfoNotFoundError) as error:
+                raise serializers.ValidationError({"timezone": "Enter a valid IANA timezone."}) from error
+        elif selected_branches:
+            raise serializers.ValidationError({"participating_branches": "Participating branches are only available for shared cohorts."})
+
         if creating:
-            existing_names = Cohort.objects.filter(branch=branch, name__iexact=attrs.get("name", ""))
+            existing_names = Cohort.objects.filter(is_shared=is_shared, program=program, name__iexact=attrs.get("name", "")) if is_shared else Cohort.objects.filter(branch=branch, name__iexact=attrs.get("name", ""))
         else:
-            existing_names = Cohort.objects.filter(
-                branch=current_branch,
-                name__iexact=attrs.get("name", self.instance.name),
-            ).exclude(pk=self.instance.pk)
+            existing_names = Cohort.objects.filter(is_shared=True, program=program, name__iexact=attrs.get("name", self.instance.name)) if is_shared else Cohort.objects.filter(branch=current_branch, name__iexact=attrs.get("name", self.instance.name))
+            existing_names = existing_names.exclude(pk=self.instance.pk)
         if existing_names.exists():
             raise serializers.ValidationError({"name": "A cohort with this name already exists in this branch."})
 
@@ -419,7 +515,11 @@ class CohortSerializer(serializers.ModelSerializer):
         if instructor is not None:
             if instructor.application_role != User.ApplicationRole.INSTRUCTOR:
                 raise serializers.ValidationError({"instructor": "The assigned user must be an Instructor."})
-            if instructor.branch_id != branch.pk:
+            if is_shared:
+                branch_ids = {item.pk for item in selected_branches} if selected_branches is not None else set(self.instance.participating_branches.values_list("pk", flat=True))
+                if instructor.branch_id not in branch_ids:
+                    raise serializers.ValidationError({"instructor": "The Instructor must belong to a participating branch."})
+            elif instructor.branch_id != branch.pk:
                 raise serializers.ValidationError({"instructor": "The Instructor must belong to this branch."})
             if not instructor.is_active:
                 raise serializers.ValidationError({"instructor": "Inactive users cannot be assigned."})
@@ -430,7 +530,7 @@ class CohortSerializer(serializers.ModelSerializer):
         )
         curriculum = attrs.get("curriculum", self.instance.curriculum if self.instance else None)
         if curriculum_version is not None:
-            if curriculum_version.curriculum.branch_id != branch.pk:
+            if branch is None or curriculum_version.curriculum.branch_id != branch.pk:
                 raise serializers.ValidationError({"curriculum_version": "Choose a curriculum from this branch."})
             if curriculum_version.status != CurriculumVersion.Status.PUBLISHED:
                 raise serializers.ValidationError({"curriculum_version": "Choose a published curriculum version."})
@@ -450,7 +550,7 @@ class CohortSerializer(serializers.ModelSerializer):
         elif self.instance and self.instance.curriculum_version and curriculum is None:
             curriculum = self.instance.curriculum_version.curriculum
         if curriculum is not None:
-            if curriculum.branch_id != branch.pk:
+            if branch is None or curriculum.branch_id != branch.pk:
                 raise serializers.ValidationError({"curriculum": "Choose a curriculum from this branch."})
             current_curriculum = self.instance.curriculum if self.instance else None
             if self.instance and current_curriculum is None and self.instance.curriculum_version:
@@ -494,6 +594,19 @@ class CohortSerializer(serializers.ModelSerializer):
                 raise serializers.ValidationError(errors)
 
         return attrs
+
+    @transaction.atomic
+    def create(self, validated_data):
+        participating_branches = validated_data.pop("participating_branches", [])
+        cohort = Cohort.objects.create(**validated_data)
+        if participating_branches:
+            cohort.participating_branches.set(participating_branches)
+        return cohort
+
+    @transaction.atomic
+    def update(self, instance, validated_data):
+        validated_data.pop("participating_branches", None)
+        return super().update(instance, validated_data)
 
 
 class CohortFilterSerializer(serializers.Serializer):
@@ -546,7 +659,11 @@ class EnrollmentCreateSerializer(serializers.ModelSerializer):
         cohort = self.context["cohort"]
         if student.application_role != User.ApplicationRole.STUDENT:
             raise serializers.ValidationError("Only Students can be enrolled in a cohort.")
-        if student.branch_id != cohort.branch_id:
+        allowed_branch = (
+            cohort.participating_branches.filter(pk=student.branch_id).exists()
+            if cohort.is_shared else student.branch_id == cohort.branch_id
+        )
+        if not allowed_branch:
             raise serializers.ValidationError("Students can only enroll in cohorts in their branch.")
         if cohort.enrollments.filter(student=student).exists():
             raise serializers.ValidationError("This Student is already enrolled in the cohort.")
@@ -605,7 +722,7 @@ class SessionAssignmentSerializer(serializers.ModelSerializer):
 
 
 class SessionSerializer(serializers.ModelSerializer):
-    timezone = serializers.CharField(source="cohort.branch.timezone", read_only=True)
+    timezone = serializers.CharField(source="cohort.schedule_timezone", read_only=True)
     assignments = SessionAssignmentSerializer(many=True, read_only=True)
 
     class Meta:
@@ -714,28 +831,56 @@ class QuestionOptionInputSerializer(serializers.ModelSerializer):
         read_only_fields = ("id",)
 
 
+class RubricCriterionSerializer(serializers.Serializer):
+    phrase = serializers.CharField(max_length=200)
+    weight = serializers.DecimalField(max_digits=7, decimal_places=2, min_value=Decimal("0.01"))
+
+class ScoreOverrideSerializer(serializers.Serializer):
+    new_points = serializers.DecimalField(max_digits=7, decimal_places=2, min_value=Decimal("0.00"))
+    reason = serializers.CharField(max_length=1000)
+
+
+
 class QuestionBankQuestionSerializer(serializers.ModelSerializer):
-    options = QuestionOptionInputSerializer(many=True)
-    branch = serializers.IntegerField(source="bank.branch_id", read_only=True)
+    options = QuestionOptionInputSerializer(many=True, required=False)
+    rubric = RubricCriterionSerializer(many=True, required=False)
+    branch = serializers.IntegerField(source="bank.branch_id", read_only=True, allow_null=True)
+    cohort = serializers.IntegerField(source="bank.cohort_id", read_only=True, allow_null=True)
 
     class Meta:
         model = Question
         fields = (
             "id",
             "branch",
+            "cohort",
             "question_type",
             "prompt",
             "explanation",
+            "rubric",
             "options",
             "is_active",
             "created_at",
             "updated_at",
         )
-        read_only_fields = ("id", "branch", "created_at", "updated_at")
+        read_only_fields = ("id", "branch", "cohort", "created_at", "updated_at")
 
     def validate(self, attrs):
         question_type = attrs.get("question_type", self.instance.question_type if self.instance else Question.Type.SINGLE)
         options = attrs.get("options")
+        rubric = attrs.get("rubric", self.instance.rubric if self.instance else [])
+        if question_type == Question.Type.WRITTEN:
+            if not rubric or len(rubric) > 40:
+                raise serializers.ValidationError({"rubric": "Provide between 1 and 40 weighted phrases."})
+            phrases = [normalize_answer(item["phrase"]) for item in rubric]
+            if len(set(phrases)) != len(phrases):
+                raise serializers.ValidationError({"rubric": "Each rubric phrase must be unique."})
+            if options:
+                raise serializers.ValidationError({"options": "Written questions cannot have answer options."})
+            attrs["rubric"] = [{"phrase": item["phrase"].strip(), "weight": str(item["weight"])} for item in rubric]
+            attrs["options"] = []
+            return attrs
+        if rubric:
+            raise serializers.ValidationError({"rubric": "Rubrics are only available for written questions."})
         if options is None and self.instance is not None:
             options = [
                 {"text": option.text, "is_correct": option.is_correct, "position": option.position}
@@ -754,7 +899,7 @@ class QuestionBankQuestionSerializer(serializers.ModelSerializer):
 
     @transaction.atomic
     def create(self, validated_data):
-        options = validated_data.pop("options")
+        options = validated_data.pop("options", [])
         question = Question.objects.create(
             bank=self.context["bank"],
             created_by=self.context["request"].user,
@@ -794,6 +939,7 @@ class AssessmentQuestionAdminSerializer(serializers.ModelSerializer):
     options = serializers.SerializerMethodField()
     correct_option_ids = serializers.SerializerMethodField()
     explanation = serializers.SerializerMethodField()
+    rubric = serializers.SerializerMethodField()
 
     class Meta:
         model = AssessmentQuestion
@@ -805,6 +951,7 @@ class AssessmentQuestionAdminSerializer(serializers.ModelSerializer):
             "options",
             "correct_option_ids",
             "explanation",
+            "rubric",
             "points",
             "position",
             "time_limit_seconds",
@@ -832,8 +979,14 @@ class AssessmentQuestionAdminSerializer(serializers.ModelSerializer):
     def get_explanation(self, obj):
         return obj.explanation_snapshot if obj.prompt_snapshot else obj.question.explanation
 
+    def get_rubric(self, obj):
+        return obj.rubric_snapshot if obj.prompt_snapshot else obj.question.rubric
+
 
 class AssessmentSerializer(serializers.ModelSerializer):
+    assessment_type = serializers.ChoiceField(
+        choices=((Assessment.Type.QUIZ, "Quiz"), (Assessment.Type.EXAM, "Examination")), required=False,
+    )
     questions = AssessmentQuestionInputSerializer(many=True, required=False, write_only=True)
     question_details = AssessmentQuestionAdminSerializer(source="assessment_questions", many=True, read_only=True)
     cohort_name = serializers.CharField(source="cohort.name", read_only=True)
@@ -891,14 +1044,14 @@ class AssessmentSerializer(serializers.ModelSerializer):
         branch = cohort.branch if cohort else topic.version.curriculum.branch if topic else None
         if (cohort is None) == (topic is None):
             raise serializers.ValidationError({"cohort": "Choose exactly one cohort or curriculum topic."})
-        if branch is None:
+        if branch is None and not (cohort is not None and cohort.is_shared):
             raise serializers.ValidationError({"cohort": "Assessment needs a valid cohort or curriculum topic."})
         if session is not None and (cohort is None or session.cohort_id != cohort.pk):
             raise serializers.ValidationError({"session": "The session must belong to the selected cohort."})
-        if actor.is_branch_admin() and actor.branch_id != branch.pk:
-            raise serializers.ValidationError("Branch Admins can only manage assessments in their branch.")
+        if actor.is_branch_admin() and (branch is None or actor.branch_id != branch.pk or (cohort is not None and cohort.is_shared)):
+            raise serializers.ValidationError("Branch Admins can only manage assessments in their branch's non-shared cohorts.")
         if actor.application_role == User.ApplicationRole.INSTRUCTOR:
-            if actor.branch_id != branch.pk:
+            if not (cohort is not None and cohort.is_shared) and (branch is None or actor.branch_id != branch.pk):
                 raise serializers.ValidationError("Instructors can only manage assessments in their branch.")
             if cohort is not None and cohort.instructor_id != actor.pk:
                 raise serializers.ValidationError("Instructors can only manage assessments in their assigned cohorts.")
@@ -926,7 +1079,11 @@ class AssessmentSerializer(serializers.ModelSerializer):
             positions = [item.get("position", index) for index, item in enumerate(questions)]
             if len(positions) != len(set(positions)):
                 raise serializers.ValidationError({"questions": "Question positions must be unique."})
-            if any(item["question"].bank.branch_id != branch.pk for item in questions):
+            if cohort is not None and cohort.is_shared:
+                legacy_branch_id = self.instance.branch_id if self.instance else None
+                if any(item["question"].bank.cohort_id != cohort.pk and not (legacy_branch_id is not None and item["question"].bank.branch_id == legacy_branch_id) for item in questions):
+                    raise serializers.ValidationError({"questions": "Questions must come from this shared cohort's question bank."})
+            elif any(item["question"].bank.branch_id != branch.pk for item in questions):
                 raise serializers.ValidationError({"questions": "Questions must come from this branch's question bank."})
             if timing_mode == Assessment.TimingMode.PER_QUESTION and any(not item.get("time_limit_seconds") for item in questions):
                 raise serializers.ValidationError({"questions": "Set a time limit for every question in per-question mode."})
@@ -938,7 +1095,7 @@ class AssessmentSerializer(serializers.ModelSerializer):
         actor = self.context["request"].user
         cohort = validated_data.get("cohort")
         topic = validated_data.get("curriculum_topic")
-        branch = cohort.branch if cohort else topic.version.curriculum.branch
+        branch = (None if cohort.is_shared else cohort.branch) if cohort else topic.version.curriculum.branch
         assessment = Assessment.objects.create(branch=branch, created_by=actor, **validated_data)
         self._replace_questions(assessment, questions)
         return assessment
@@ -1065,6 +1222,7 @@ class AssessmentAttemptSerializer(serializers.ModelSerializer):
             {
                 "assessment_question": answer.assessment_question_id,
                 "selected_option_ids": answer.selected_option_ids,
+                "text_answer": answer.text_answer,
                 "is_correct": answer.is_correct if released else None,
                 "points_awarded": answer.points_awarded if released else None,
                 "correct_option_ids": answer.assessment_question.correct_option_ids_snapshot if released else None,
@@ -1106,7 +1264,7 @@ class GraduationRequirementsSerializer(serializers.ModelSerializer):
                 topic is not None and cohort.curriculum_version_id == topic.version_id
             ):
                 raise serializers.ValidationError("Select published assessments assigned to this cohort or its curriculum version.")
-            if assessment.branch_id != cohort.branch_id:
+            if not cohort.is_shared and assessment.branch_id != cohort.branch_id:
                 raise serializers.ValidationError("Assessments must belong to this cohort's branch.")
         return assessments
 

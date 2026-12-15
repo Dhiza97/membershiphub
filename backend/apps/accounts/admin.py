@@ -37,7 +37,7 @@ class MembershipHubUserAdmin(UserAdmin):
                 )
             },
         ),
-        ("MembershipHub", {"fields": ("application_role", "branch")}),
+        ("Training Hub", {"fields": ("application_role", "branch")}),
         ("Important dates", {"fields": ("last_login", "date_joined")}),
     )
     add_fieldsets = (

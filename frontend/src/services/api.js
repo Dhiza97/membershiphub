@@ -1,5 +1,5 @@
 const emptySnapshot = () => ({
-  currentUser: null, branches: [], users: [], curricula: [], curriculumVersions: [], assignments: [],
+  currentUser: null, branches: [], users: [], programs: [], curricula: [], curriculumVersions: [], assignments: [],
   cohorts: [], sessions: [], attendance: [], questions: [], assessments: [], attempts: [],
   graduationRequirements: [], graduationSnapshots: [], graduationReports: [], attendanceReports: [], certificates: [],
 })
@@ -43,6 +43,7 @@ function normalizeAttempt(attempt, studentId) {
     current_question: attempt.current_question_position,
     question_deadline_at: attempt.current_question_deadline_at,
     question: attempt.question ? { ...attempt.question, question_type: attempt.question.question_type_snapshot } : null,
+    answer_details: attempt.answers ?? [],
     answers: Object.fromEntries((attempt.answers ?? []).map((answer) => [answer.assessment_question, answer.selected_option_ids])),
   }
 }
@@ -69,20 +70,25 @@ async function snapshot() {
     return (lastSnapshot = data)
   }
   const isManager = ['SUPER_ADMIN', 'BRANCH_ADMIN'].includes(user.application_role)
-  const [cohorts, assessments, users, branches] = await Promise.all([
+  const [cohorts, assessments, users, branches, programs] = await Promise.all([
     request('cohorts/'), request('assessments/'), request('accounts/users/'),
     isManager ? request('branches/') : Promise.resolve(data.branches),
+    isManager ? request('programs/') : Promise.resolve([]),
   ])
   data.branches = branches
+  data.programs = programs
   data.users = users.map(normalizeUser)
   data.cohorts = cohorts.map((cohort) => ({ ...cohort, students: cohort.students.map((student) => student.id) }))
   for (const cohort of cohorts) {
     for (const student of cohort.students) {
-      if (!data.users.some((item) => item.id === student.id)) data.users.push({ ...student, branch: cohort.branch, application_role: 'STUDENT', is_active: true })
+      if (!data.users.some((item) => item.id === student.id)) data.users.push({ ...student, branch: student.branch ?? cohort.branch, application_role: 'STUDENT', is_active: true })
     }
   }
   data.assessments = assessments.filter((assessment) => assessment.cohort).map((assessment) => ({ ...assessment, questions: assessment.question_details.map((question) => ({ ...question, id: question.question, assessment_question_id: question.id })) }))
-  data.questions = (await Promise.all(branches.map((branch) => request(`question-bank/questions/?branch=${branch.id}`)))).flat()
+  data.questions = (await Promise.all([
+    ...branches.map((branch) => request(`question-bank/questions/?branch=${branch.id}`)),
+    ...data.cohorts.filter((cohort) => cohort.is_shared).map((cohort) => request(`question-bank/questions/?cohort=${cohort.id}`)),
+  ])).flat()
   data.attempts = (await Promise.all(data.assessments.map(async (assessment) => (await request(`assessments/${assessment.id}/attempts/`)).map((attempt) => {
     const mapped = normalizeAttempt(attempt)
     mapped.answers = Object.fromEntries((attempt.answers ?? []).map((answer) => [assessment.question_details.find((question) => question.id === answer.assessment_question)?.question, answer.selected_option_ids]))
@@ -142,6 +148,11 @@ export const api = {
   subscribeToPush(subscription) { return request('notifications/subscriptions/', { method: 'POST', body: subscription }) },
   sendCohortNotification(cohort, input) { return request(`cohorts/${cohort}/notifications/`, { method: 'POST', body: input }) },
   saveBranch(input) { return change(input.id ? `branches/${input.id}/` : 'branches/', input.id ? 'PATCH' : 'POST', input) },
+  saveProgram(input) {
+    const body = { ...input }
+    delete body.id
+    return change(input.id ? `programs/${input.id}/` : 'programs/', input.id ? 'PATCH' : 'POST', body)
+  },
   saveUser(input) {
     const body = { ...input }
     if (input.id) {
@@ -154,7 +165,7 @@ export const api = {
   },
   async saveCohort(input) {
     const previous = lastSnapshot.cohorts.find((cohort) => cohort.id === input.id)
-    const body = Object.fromEntries(['branch', 'name', 'description', 'start_date', 'end_date', 'instructor'].filter((key) => key in input).map((key) => [key, input[key] === '' ? null : input[key]]))
+    const body = Object.fromEntries(['branch', 'program', 'name', 'description', 'start_date', 'end_date', 'instructor', ...(!input.id && input.is_shared ? ['is_shared', 'participating_branches', 'timezone'] : [])].filter((key) => key in input && !(key === 'branch' && input.is_shared)).map((key) => [key, input[key] === '' ? null : input[key]]))
     const created = await request(input.id ? `cohorts/${input.id}/` : 'cohorts/', { method: input.id ? 'PATCH' : 'POST', body: { ...body, ...(!input.id ? { status: 'DRAFT' } : {}) } })
     const id = created.id
     const existing = previous?.students ?? []
@@ -194,17 +205,22 @@ export const api = {
     try { return await request(`certificates/verify/${encodeURIComponent(reference.trim())}/`) }
     catch (error) { if (error.status === 404) return null; throw error }
   },
-  saveQuestion(input) { return change(input.id ? `question-bank/questions/${input.id}/` : `question-bank/questions/?branch=${input.branch}`, input.id ? 'PATCH' : 'POST', input) },
+  saveQuestion(input) {
+    const body = { ...input }
+    delete body.cohort
+    return change(input.id ? `question-bank/questions/${input.id}/` : input.cohort ? `question-bank/questions/?cohort=${input.cohort}` : `question-bank/questions/?branch=${input.branch}`, input.id ? 'PATCH' : 'POST', body)
+  },
   saveAssessment(input) {
     const body = { ...input, cohort: input.cohort || null, curriculum_topic: input.curriculum_topic || null, deadline_at: input.deadline_at || null, questions: input.questions.map((question, position) => ({ question: question.id, position, points: question.points, time_limit_seconds: question.time_limit_seconds || null })) }
     return change(input.id ? `assessments/${input.id}/` : 'assessments/', input.id ? 'PATCH' : 'POST', body)
   },
   publishAssessment(id) { return change(`assessments/${id}/publish/`, 'POST', {}) },
   unpublishAssessment(id) { return change(`assessments/${id}/unpublish/`, 'POST', {}) },
-  cloneAssessment(id) { return change(`assessments/${id}/new-version/`, 'POST', {}) },
+  cloneAssessment(id, assessmentType) { return change(`assessments/${id}/new-version/`, 'POST', assessmentType ? { assessment_type: assessmentType } : {}) },
   releaseAssessment(id) { return change(`assessments/${id}/release-results/`, 'POST', {}) },
   startAssessment(id) { return change(`student/assessments/${id}/attempts/`, 'POST', {}) },
-  answerAssessment(id, question, selected, action) { return change(`student/attempts/${id}/`, 'POST', { assessment_question: question, selected_option_ids: selected, action }) },
+  answerAssessment(id, question, answer, action) { return change(`student/attempts/${id}/`, 'POST', { assessment_question: question, ...(typeof answer === 'string' ? { text_answer: answer } : { selected_option_ids: answer }), action }) },
+  overrideAssessmentAnswer(assessment, attempt, answer, input) { return change(`assessments/${assessment}/attempts/${attempt}/answers/${answer}/override/`, 'POST', input) },
 }
 
 export function calculateGraduationReport(data, cohortId) {

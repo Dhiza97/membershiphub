@@ -27,9 +27,9 @@ function inScopeAssessment(assessment, cohort) {
   return assessment.cohort === cohort.id
 }
 
-function getAttendanceSummary(snapshot, cohortIds, studentId = null) {
+function getAttendanceSummary(snapshot, cohortIds, studentId = null, studentIds = null) {
   const rows = snapshot.attendanceReports.filter((report) => cohortIds.has(report.cohort.id))
-    .flatMap((report) => report.students.filter((row) => studentId == null || row.student.id === studentId))
+    .flatMap((report) => report.students.filter((row) => (studentId == null || row.student.id === studentId) && (studentIds == null || studentIds.has(row.student.id))))
   const attended = rows.reduce((total, row) => total + row.attended_sessions, 0)
   const excused = rows.reduce((total, row) => total + row.excused_sessions, 0)
   const denominator = rows.reduce((total, row) => total + row.completed_sessions - row.excused_sessions, 0)
@@ -115,15 +115,16 @@ function SuperAdminDashboard({ snapshot, user, onNavigate, onOpenCohort, onOpenS
   const [branchFilter, setBranchFilter] = useState('')
   const [query, setQuery] = useState('')
   const selectedBranch = Number(branchFilter)
-  const cohorts = selectedBranch ? snapshot.cohorts.filter((cohort) => cohort.branch === selectedBranch) : snapshot.cohorts
+  const belongsToBranch = (cohort, branchId) => cohort.branch === branchId || (cohort.is_shared && cohort.participating_branches?.includes(branchId))
+  const cohorts = selectedBranch ? snapshot.cohorts.filter((cohort) => belongsToBranch(cohort, selectedBranch)) : snapshot.cohorts
   const cohortIds = new Set(cohorts.map((cohort) => cohort.id))
   const people = selectedBranch ? snapshot.users.filter((person) => person.branch === selectedBranch) : snapshot.users
   const branches = selectedBranch ? snapshot.branches.filter((branch) => branch.id === selectedBranch) : snapshot.branches
   const sessions = upcomingSessions(snapshot, cohorts)
-  const reports = getGraduationRows(snapshot, cohorts)
-  const attendance = getAttendanceSummary(snapshot, cohortIds)
+  const reports = getGraduationRows(snapshot, cohorts).filter((row) => !selectedBranch || people.some((person) => person.id === row.student.id))
+  const attendance = getAttendanceSummary(snapshot, cohortIds, null, selectedBranch ? new Set(people.map((person) => person.id)) : null)
   const assessmentIds = new Set(snapshot.assessments.filter((assessment) => (
-    selectedBranch ? assessment.branch === selectedBranch : true
+    selectedBranch ? assessment.branch === selectedBranch || cohorts.some((cohort) => cohort.id === assessment.cohort) : true
   )).map((assessment) => assessment.id))
   const pendingResults = snapshot.assessments.filter((assessment) => assessmentIds.has(assessment.id) && !assessment.results_released && snapshot.attempts.some((attempt) => attempt.assessment === assessment.id && ['SUBMITTED', 'TIMED_OUT'].includes(attempt.status)))
   const draftCohorts = cohorts.filter((cohort) => cohort.status === 'DRAFT')
@@ -131,7 +132,7 @@ function SuperAdminDashboard({ snapshot, user, onNavigate, onOpenCohort, onOpenS
   const eligible = reports.filter((row) => row.eligibility === 'ELIGIBLE')
   const search = query.trim().toLowerCase()
   const visibleBranches = branches.filter((branch) => branch.name.toLowerCase().includes(search))
-  const visibleCohorts = cohorts.filter((cohort) => `${cohort.name} ${cohort.description ?? ''} ${snapshot.branches.find((branch) => branch.id === cohort.branch)?.name ?? ''}`.toLowerCase().includes(search))
+  const visibleCohorts = cohorts.filter((cohort) => `${cohort.name} ${cohort.description ?? ''} ${cohort.is_shared ? (cohort.participating_branch_details ?? []).map((branch) => branch.name).join(' ') : snapshot.branches.find((branch) => branch.id === cohort.branch)?.name ?? ''}`.toLowerCase().includes(search))
   const metrics = [
     { label: 'Branches', value: branches.length, detail: `${branches.filter((branch) => branch.is_active).length} active` },
     { label: 'Students', value: people.filter((person) => person.application_role === 'STUDENT').length },
@@ -155,9 +156,10 @@ function SuperAdminDashboard({ snapshot, user, onNavigate, onOpenCohort, onOpenS
       <Section title="Branch performance" icon={Building2} action={<button type="button" className={secondary} onClick={() => onNavigate('branches')}>Manage branches <ArrowRight size={14} aria-hidden="true" /></button>}>
         {visibleBranches.length ? <div className="divide-y divide-hub-line border-y border-hub-line bg-white">
           {visibleBranches.map((branch) => {
-            const branchCohorts = cohorts.filter((cohort) => cohort.branch === branch.id)
-            const summary = getAttendanceSummary(snapshot, new Set(branchCohorts.map((cohort) => cohort.id)))
-            const students = new Set(branchCohorts.flatMap((cohort) => cohort.students)).size
+            const branchCohorts = cohorts.filter((cohort) => belongsToBranch(cohort, branch.id))
+            const branchPeople = new Set(snapshot.users.filter((person) => person.branch === branch.id).map((person) => person.id))
+            const summary = getAttendanceSummary(snapshot, new Set(branchCohorts.map((cohort) => cohort.id)), null, branchPeople)
+            const students = new Set(branchCohorts.flatMap((cohort) => cohort.students).filter((studentId) => branchPeople.has(studentId))).size
             return <div key={branch.id} className="grid gap-2 px-4 py-3 sm:grid-cols-[minmax(0,1fr)_100px_100px_100px] sm:items-center">
               <div className="min-w-0"><p className="truncate text-sm font-semibold">{branch.name}</p><p className="mt-1 text-xs text-hub-muted">{branch.is_active ? 'Active' : 'Inactive'} · {branch.timezone}</p></div>
               <p className="text-xs text-hub-muted"><strong className="text-hub-ink">{branchCohorts.length}</strong> cohort{branchCohorts.length === 1 ? '' : 's'}</p><p className="text-xs text-hub-muted"><strong className="text-hub-ink">{students}</strong> enrolled</p><p className="text-xs text-hub-muted"><strong className="text-hub-ink">{summary.percentage == null ? '—' : `${summary.percentage}%`}</strong> attendance</p>
@@ -179,7 +181,7 @@ function SuperAdminDashboard({ snapshot, user, onNavigate, onOpenCohort, onOpenS
 
     <div className="grid gap-8 xl:grid-cols-2">
       <Section title="Cohorts" icon={GraduationCap} action={<button type="button" className={secondary} onClick={() => onNavigate('cohorts')}>All cohorts <ArrowRight size={14} aria-hidden="true" /></button>}>
-        {visibleCohorts.length ? <div className="divide-y divide-hub-line border-y border-hub-line bg-white">{visibleCohorts.slice(0, 6).map((cohort) => <button key={cohort.id} type="button" onClick={() => onOpenCohort(cohort.id)} className="grid min-h-14 w-full gap-1 px-4 py-3 text-left hover:bg-[#fbf8fc] sm:grid-cols-[minmax(0,1fr)_100px_80px] sm:items-center"><span className="min-w-0"><span className="block truncate text-sm font-semibold">{cohort.name}</span><span className="block truncate text-xs text-hub-muted">{snapshot.branches.find((branch) => branch.id === cohort.branch)?.name ?? 'Branch unavailable'}</span></span><span className="text-xs text-hub-muted">{statusNames[cohort.status] ?? cohort.status}</span><span className="text-xs text-hub-muted">{cohort.students.length} student{cohort.students.length === 1 ? '' : 's'}</span></button>)}</div> : <EmptyLine>{cohorts.length ? 'No cohorts match your search.' : 'No cohorts are available.'}</EmptyLine>}
+        {visibleCohorts.length ? <div className="divide-y divide-hub-line border-y border-hub-line bg-white">{visibleCohorts.slice(0, 6).map((cohort) => <button key={cohort.id} type="button" onClick={() => onOpenCohort(cohort.id)} className="grid min-h-14 w-full gap-1 px-4 py-3 text-left hover:bg-[#fbf8fc] sm:grid-cols-[minmax(0,1fr)_100px_80px] sm:items-center"><span className="min-w-0"><span className="block truncate text-sm font-semibold">{cohort.name}</span><span className="block truncate text-xs text-hub-muted">{cohort.is_shared ? 'Multiple branches' : snapshot.branches.find((branch) => branch.id === cohort.branch)?.name ?? 'Branch unavailable'}</span></span><span className="text-xs text-hub-muted">{statusNames[cohort.status] ?? cohort.status}</span><span className="text-xs text-hub-muted">{cohort.students.length} student{cohort.students.length === 1 ? '' : 's'}</span></button>)}</div> : <EmptyLine>{cohorts.length ? 'No cohorts match your search.' : 'No cohorts are available.'}</EmptyLine>}
       </Section>
       <Section title="Upcoming sessions" icon={CalendarDays}>
         <SessionRows sessions={sessions} query={query} onOpenSessions={onOpenSessions} canRecord />

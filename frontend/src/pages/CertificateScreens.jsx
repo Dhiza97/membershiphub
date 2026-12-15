@@ -74,7 +74,7 @@ export function PublicCertificateVerification({ initialReference = '' }) {
     <section className="mx-auto w-full max-w-2xl">
       <div className="flex items-center gap-3 border-b border-hub-line bg-white px-5 py-4">
         <span className="grid size-9 place-items-center bg-hub-purple text-white"><ShieldCheck size={19} aria-hidden="true" /></span>
-        <div><p className="text-sm font-bold">MembershipHub</p><p className="text-xs text-hub-muted">Public certificate verification</p></div>
+        <div><p className="text-sm font-bold">Training Hub</p><p className="text-xs text-hub-muted">Public certificate verification</p></div>
       </div>
       <div className="space-y-5 border-b border-hub-line bg-white px-5 py-6 sm:px-7">
         <div>

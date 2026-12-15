@@ -8,7 +8,7 @@ const primaryClass =
   "inline-flex min-h-10 items-center justify-center gap-2 bg-hub-purple px-4 text-sm font-semibold text-white hover:bg-hub-purple-dark disabled:opacity-50";
 const secondaryClass =
   "inline-flex min-h-10 items-center justify-center gap-2 border border-hub-line bg-white px-4 text-sm font-semibold hover:bg-[#f5f3f6] disabled:opacity-50";
-const assessmentTypeLabels = { QUIZ: "Quiz", EXAM: "Examination", THEORY: "Theory" };
+const assessmentTypeLabels = { QUIZ: "Quiz", EXAM: "Examination", THEORY: "Theory (legacy)" };
 
 function Field({ label, children }) {
   return (
@@ -32,6 +32,7 @@ function ErrorMessage({ message }) {
 
 export function AssessmentManager({ snapshot, user, busy, onAction, initialAssessment = null }) {
   const [editingAssessment, setEditingAssessment] = useState(initialAssessment);
+  const [legacyVersion, setLegacyVersion] = useState(null);
   const [reviewId, setReviewId] = useState(null);
   const [error, setError] = useState("");
   const cohorts = snapshot.cohorts.filter(
@@ -72,9 +73,9 @@ export function AssessmentManager({ snapshot, user, busy, onAction, initialAsses
         busy={busy}
         error={error}
         onCancel={close}
-        onCreateQuestion={async (value, branch) => {
+        onCreateQuestion={async (value, branch, cohort) => {
           const existingIds = new Set(snapshot.questions.map((question) => question.id));
-          const updated = await act("saveQuestion", { ...value, branch });
+          const updated = await act("saveQuestion", { ...value, branch, ...(cohort ? { cohort } : {}) });
           if (!updated) return null;
           return updated.questions.find((question) => !existingIds.has(question.id)) ?? null;
         }}
@@ -148,34 +149,16 @@ export function AssessmentManager({ snapshot, user, busy, onAction, initialAsses
                     </span>
                   </summary>
                   {attempt.status !== "IN_PROGRESS" &&
-                    review.questions.map((question) => (
-                      <div
-                        key={question.id}
-                        className="mt-4 border-t border-hub-line pt-3"
-                      >
+                    review.questions.map((question) => {
+                      const answer = attempt.answer_details?.find((item) => item.assessment_question === question.assessment_question_id);
+                      return <div key={question.id} className="mt-4 border-t border-hub-line pt-3">
                         <p className="font-semibold">{question.prompt}</p>
-                        <p className="mt-1">
-                          Selected:{" "}
-                          {question.options
-                            .filter((option) =>
-                              (attempt.answers[question.id] ?? []).includes(
-                                option.id,
-                              ),
-                            )
-                            .map((option) => option.text)
-                            .join(", ") || "No answer"}
-                        </p>
-                        <p className="mt-1">
-                          Correct:{" "}
-                          {question.options
-                            .filter((option) =>
-                              question.correct_option_ids.includes(option.id),
-                            )
-                            .map((option) => option.text)
-                            .join(", ")}
-                        </p>
-                      </div>
-                    ))}
+                        {question.question_type === "WRITTEN" ? <WrittenAnswerReview answer={answer} question={question} busy={busy} onOverride={(input) => act("overrideAssessmentAnswer", review.id, attempt.id, answer.id, input)} /> : <>
+                          <p className="mt-1">Selected: {question.options.filter((option) => (attempt.answers[question.id] ?? []).includes(option.id)).map((option) => option.text).join(", ") || "No answer"}</p>
+                          <p className="mt-1">Correct: {question.options.filter((option) => question.correct_option_ids.includes(option.id)).map((option) => option.text).join(", ")}</p>
+                        </>}
+                      </div>;
+                    })}
                 </details>
               );
             })
@@ -193,7 +176,7 @@ export function AssessmentManager({ snapshot, user, busy, onAction, initialAsses
         <div>
           <h1 className="text-2xl font-semibold">Assessments</h1>
           <p className="mt-1 text-sm text-hub-muted">
-            Quizzes, examinations and theory assessments
+            Quizzes and examinations
           </p>
         </div>
         <button
@@ -210,6 +193,11 @@ export function AssessmentManager({ snapshot, user, busy, onAction, initialAsses
       </div>
       <ErrorMessage message={error} />
       {editor}
+      {legacyVersion && <Drawer title="New assessment version" busy={busy} onClose={() => { setLegacyVersion(null); setError(""); }}>{(close) => <form className="space-y-4 p-4 sm:p-6" onSubmit={async (event) => { event.preventDefault(); const type = new FormData(event.currentTarget).get("assessment_type"); if (await act("cloneAssessment", legacyVersion.id, type)) close(); }}>
+        <ErrorMessage message={error} />
+        <label className="block text-sm font-medium">Assessment type<select className={inputClass} name="assessment_type" defaultValue="" required><option value="">Choose a type</option><option value="QUIZ">Quiz</option><option value="EXAM">Examination</option></select></label>
+        <div className="flex justify-end gap-2 border-t border-hub-line pt-4"><button type="button" className={secondaryClass} onClick={close}>Cancel</button><button type="submit" className={primaryClass} disabled={busy}>Create version</button></div>
+      </form>}</Drawer>}
       <div className="divide-y divide-hub-line border-y border-hub-line bg-white">
           {assessments.length ? (
             assessments.map((assessment) => (
@@ -240,7 +228,8 @@ export function AssessmentManager({ snapshot, user, busy, onAction, initialAsses
                       </button>
                       <button
                         type="button"
-                        disabled={busy}
+                        disabled={busy || assessment.assessment_type === "THEORY"}
+                        title={assessment.assessment_type === "THEORY" ? "Edit this draft and choose Quiz or Examination before publishing." : undefined}
                         className={primaryClass}
                         onClick={() => act("publishAssessment", assessment.id)}
                       >
@@ -260,7 +249,7 @@ export function AssessmentManager({ snapshot, user, busy, onAction, initialAsses
                         type="button"
                         disabled={busy}
                         className={secondaryClass}
-                        onClick={() => act("cloneAssessment", assessment.id)}
+                        onClick={() => { if (assessment.assessment_type === "THEORY") { setError(""); setLegacyVersion(assessment); } else act("cloneAssessment", assessment.id); }}
                       >
                         New version
                       </button>
@@ -291,6 +280,23 @@ export function AssessmentManager({ snapshot, user, busy, onAction, initialAsses
   );
 }
 
+function WrittenAnswerReview({ answer, question, busy, onOverride }) {
+  const [points, setPoints] = useState(() => answer?.points_awarded ?? "");
+  const [reason, setReason] = useState("");
+  if (!answer) return <p className="mt-2 text-sm text-hub-muted">No answer recorded.</p>;
+  return <div className="mt-2 space-y-3">
+    <p className="whitespace-pre-wrap text-sm">{answer.text_answer || "No answer provided."}</p>
+    <p className="text-xs text-hub-muted">Automatic score: {answer.automatic_points ?? "Not available"} / {question.points} · Current score: {answer.points_awarded} / {question.points}</p>
+    <ul className="divide-y divide-hub-line border-y border-hub-line">{(answer.rubric_results ?? []).map((criterion, index) => <li key={index} className="flex flex-wrap justify-between gap-2 py-2 text-xs"><span>{criterion.phrase}</span><span className="font-semibold">{criterion.matched ? "Matched" : "Not matched"} · Weight {criterion.weight}</span></li>)}</ul>
+    <form className="grid gap-3 sm:grid-cols-[120px_minmax(0,1fr)_auto] sm:items-end" onSubmit={async (event) => { event.preventDefault(); const result = await onOverride({ new_points: points, reason }); if (result) setReason(""); }}>
+      <label className="text-xs font-semibold text-hub-muted">Score<input className={inputClass} type="number" min="0" max={question.points} step="0.01" required value={points} onChange={(event) => setPoints(event.target.value)} /></label>
+      <label className="text-xs font-semibold text-hub-muted">Reason<input className={inputClass} maxLength={1000} required value={reason} onChange={(event) => setReason(event.target.value)} /></label>
+      <button type="submit" disabled={busy} className={secondaryClass}>Update score</button>
+    </form>
+    {(answer.overrides ?? []).length > 0 && <div><h3 className="text-xs font-semibold text-hub-muted">Score history</h3><ul className="mt-1 space-y-1">{answer.overrides.map((entry, index) => <li key={index} className="text-xs text-hub-muted">{entry.previous_points} to {entry.new_points} · {entry.changed_by} · {new Date(entry.created_at).toLocaleString()} · {entry.reason}</li>)}</ul></div>}
+  </div>
+}
+
 function QuestionEditor({
   user,
   busy,
@@ -307,6 +313,7 @@ function QuestionEditor({
       { text: "", is_correct: false },
       { text: "", is_correct: false },
     ],
+    rubric: [{ phrase: "", weight: "1" }],
     branch: branchId ?? user.branch ?? "",
   });
   function updateOption(index, values) {
@@ -326,7 +333,7 @@ function QuestionEditor({
       className="max-w-3xl space-y-5"
       onSubmit={(event) => {
         event.preventDefault();
-        onSave(form);
+        onSave({ ...form, options: form.question_type === "WRITTEN" ? [] : form.options, rubric: form.question_type === "WRITTEN" ? form.rubric : [] });
       }}
     >
       <button
@@ -370,9 +377,20 @@ function QuestionEditor({
           >
             <option value="SINGLE">Single answer</option>
             <option value="MULTIPLE">Multiple answers</option>
+            <option value="WRITTEN">Theory (written answer)</option>
           </select>
         </Field>
-        <fieldset>
+        {form.question_type === "WRITTEN" ? <fieldset>
+          <legend className="text-xs font-semibold text-hub-muted">Weighted rubric phrases</legend>
+          <div className="mt-2 space-y-3">
+            {form.rubric.map((criterion, index) => <div key={index} className="grid grid-cols-[minmax(0,1fr)_90px_40px] items-end gap-2">
+              <label className="text-xs font-semibold text-hub-muted">Phrase {index + 1}<input required maxLength={200} aria-label={`Rubric phrase ${index + 1}`} className={inputClass} value={criterion.phrase} onChange={(event) => setForm((current) => ({ ...current, rubric: current.rubric.map((item, position) => position === index ? { ...item, phrase: event.target.value } : item) }))} /></label>
+              <label className="text-xs font-semibold text-hub-muted">Weight<input required type="number" min="0.01" max="99999.99" step="0.01" aria-label={`Rubric weight ${index + 1}`} className={inputClass} value={criterion.weight} onChange={(event) => setForm((current) => ({ ...current, rubric: current.rubric.map((item, position) => position === index ? { ...item, weight: event.target.value } : item) }))} /></label>
+              <button type="button" title="Remove phrase" aria-label={`Remove rubric phrase ${index + 1}`} disabled={form.rubric.length <= 1} onClick={() => setForm((current) => ({ ...current, rubric: current.rubric.filter((_, position) => position !== index) }))} className="grid size-10 place-items-center text-hub-muted disabled:opacity-30"><Trash2 size={16} aria-hidden="true" /></button>
+            </div>)}
+          </div>
+          <button type="button" disabled={form.rubric.length >= 40} className="mt-3 text-sm font-semibold text-hub-purple disabled:opacity-50" onClick={() => setForm((current) => ({ ...current, rubric: [...current.rubric, { phrase: "", weight: "1" }] }))}>+ Add phrase</button>
+        </fieldset> : <fieldset>
           <legend className="text-xs font-semibold text-hub-muted">
             Answer options and correct answers
           </legend>
@@ -429,7 +447,7 @@ function QuestionEditor({
           >
             + Add option
           </button>
-        </fieldset>
+        </fieldset>}
         <Field label="Explanation (optional)">
           <textarea
             className={`${inputClass} py-2`}
@@ -484,7 +502,8 @@ function AssessmentEditor({
       time_limit_seconds: item.time_limit_seconds,
     })) ?? [],
   });
-  const branch = cohorts.find((cohort) => cohort.id === Number(form.cohort))?.branch;
+  const selectedCohort = cohorts.find((cohort) => cohort.id === Number(form.cohort));
+  const branch = selectedCohort?.branch;
   function updateQuestion(id, values) {
     setForm((current) => ({
       ...current,
@@ -494,7 +513,7 @@ function AssessmentEditor({
     }));
   }
   async function addQuestionToAssessment(question, close) {
-    const created = await onCreateQuestion(question, branch);
+    const created = await onCreateQuestion(question, branch, selectedCohort?.is_shared ? selectedCohort.id : null);
     if (!created) return;
     setForm((current) => ({
       ...current,
@@ -578,7 +597,7 @@ function AssessmentEditor({
             >
               <option value="QUIZ">Quiz</option>
               <option value="EXAM">Examination</option>
-              <option value="THEORY">Theory</option>
+              {assessment.assessment_type === "THEORY" && <option value="THEORY" disabled>Choose Quiz or Examination</option>}
             </select>
           </Field>
           <Field label="Timing">
@@ -705,7 +724,7 @@ function AssessmentEditor({
         </fieldset>
       </div>
       <div className="flex gap-2">
-        <button className={primaryClass} disabled={busy}>
+        <button className={primaryClass} disabled={busy || form.assessment_type === "THEORY"}>
           Save draft
         </button>
         <button type="button" className={secondaryClass} onClick={onCancel}>
@@ -750,9 +769,10 @@ export function StudentAssessments({
   );
   const question = attempt?.status === "IN_PROGRESS" ? attempt.question : null;
   const selectionKey = `${attemptId}-${question?.id}`;
+  const isWritten = question?.question_type === "WRITTEN";
   const selected =
     selections[selectionKey] ??
-    (question ? (attempt.answers[question.id] ?? []) : []);
+    (question ? (isWritten ? attempt.answer_details?.find((answer) => answer.assessment_question === question.id)?.text_answer ?? "" : attempt.answers[question.id] ?? []) : []);
   function setSelected(value) {
     setSelections((current) => ({ ...current, [selectionKey]: value }));
   }
@@ -816,7 +836,7 @@ export function StudentAssessments({
               {attempt.question_count}
             </p>
             <h2 className="text-lg font-semibold">{question.prompt}</h2>
-            <div className="space-y-2">
+            {isWritten ? <label className="block text-sm font-medium">Your answer<textarea className={`${inputClass} resize-y py-3`} rows={7} maxLength={10000} value={selected} onChange={(event) => setSelected(event.target.value)} /></label> : <div className="space-y-2">
               {question.options.map((option) => (
                 <label
                   key={option.id}
@@ -841,7 +861,7 @@ export function StudentAssessments({
                   {option.text}
                 </label>
               ))}
-            </div>
+            </div>}
             <div className="flex flex-wrap gap-2">
               <button
                 type="button"
@@ -917,7 +937,7 @@ export function StudentAssessments({
       <div>
         <h1 className="text-2xl font-semibold">My assessments</h1>
         <p className="mt-1 text-sm text-hub-muted">
-          Quizzes, examinations and theory assessments for your cohorts
+          Quizzes and examinations for your cohorts
         </p>
       </div>
       <ErrorMessage message={error} />

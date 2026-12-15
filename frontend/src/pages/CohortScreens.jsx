@@ -80,13 +80,13 @@ export function CohortBoard({ cohorts, branches, users, isSuperAdmin, canCreate 
   const [branchId, setBranchId] = useState('')
   const deferredSearch = useDeferredValue(search.trim().toLowerCase())
   const filtered = cohorts.filter((cohort) => {
-    const branchName = branches.find((branch) => branch.id === cohort.branch)?.name ?? ''
+    const branchName = cohort.is_shared ? (cohort.participating_branch_details ?? []).map((item) => item.name).join(' ') : branches.find((branch) => branch.id === cohort.branch)?.name ?? ''
     const instructorName = fullName(users.find((user) => user.id === cohort.instructor))
     const searchMatch = !deferredSearch || [cohort.name, cohort.description, branchName, instructorName]
       .join(' ')
       .toLowerCase()
       .includes(deferredSearch)
-    return searchMatch && (!status || cohort.status === status) && (!branchId || cohort.branch === Number(branchId))
+    return searchMatch && (!status || cohort.status === status) && (!branchId || cohort.branch === Number(branchId) || (cohort.is_shared && cohort.participating_branches?.includes(Number(branchId))))
   })
   const liveCount = cohorts.filter((cohort) => cohort.status === 'ACTIVE').length
   const readyCount = cohorts.filter((cohort) => cohort.status === 'READY').length
@@ -165,7 +165,7 @@ export function CohortBoard({ cohorts, branches, users, isSuperAdmin, canCreate 
                     </button>
                     <span className="mt-1 block truncate text-xs text-hub-muted">{cohort.description || 'Details not added'}</span>
                   </td>
-                  {isSuperAdmin && <td className="truncate px-4 py-3.5 text-sm text-hub-muted">{branch?.name ?? 'Unknown branch'}</td>}
+                  {isSuperAdmin && <td className="truncate px-4 py-3.5 text-sm text-hub-muted">{cohort.is_shared ? 'Multiple branches' : branch?.name ?? 'Unknown branch'}</td>}
                   <td className="truncate px-4 py-3.5 text-sm">{fullName(instructor)}</td>
                   <td className="px-4 py-3.5 text-center font-medium tabular-nums">{cohort.students.length}</td>
                   <td className="px-4 py-3.5 text-xs leading-5 text-hub-muted">
@@ -192,7 +192,7 @@ export function CohortBoard({ cohorts, branches, users, isSuperAdmin, canCreate 
                 <StatusFlag status={cohort.status} />
               </span>
               <span className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-hub-muted">
-                {isSuperAdmin && <span>{branch?.name}</span>}
+                {isSuperAdmin && <span>{cohort.is_shared ? 'Multiple branches' : branch?.name}</span>}
                 <span>{fullName(instructor)}</span>
                 <span>{studentCount(cohort.students.length)}</span>
               </span>
@@ -217,10 +217,14 @@ function EmptyCohorts({ hasCohorts, canCreate, onCreate }) {
   )
 }
 
-export function CohortWizard({ cohort, branches, users, user, busy, onCancel, onSave }) {
+export function CohortWizard({ cohort, programs = [], branches, users, user, busy, onCancel, onSave }) {
   const initialBranch = cohort?.branch ?? user.branch ?? branches.find((branch) => branch.is_active)?.id ?? ''
-  const [draft, setDraft] = useState(() => cohort ? structuredClone(cohort) : {
+  const [draft, setDraft] = useState(() => cohort ? { ...structuredClone(cohort), branch: cohort.is_shared ? null : cohort.branch } : {
     branch: initialBranch,
+    program: programs.find((program) => program.branch === null && program.is_active && program.name.toLowerCase() === 'membership training')?.id ?? '',
+    is_shared: false,
+    participating_branches: [],
+    timezone: '',
     name: '',
     description: '',
     start_date: '',
@@ -236,8 +240,12 @@ export function CohortWizard({ cohort, branches, users, user, busy, onCancel, on
   const [fieldError, setFieldError] = useState('')
   const currentBranch = Number(draft.branch)
   const branch = branches.find((item) => item.id === currentBranch)
-  const instructors = users.filter((item) => item.branch === currentBranch && item.application_role === 'INSTRUCTOR' && item.is_active)
-  const students = users.filter((item) => item.branch === currentBranch && item.application_role === 'STUDENT' && item.is_active)
+  const availablePrograms = programs.filter((program) => (program.branch === null || (!draft.is_shared && program.branch === currentBranch)) && (program.is_active || program.id === cohort?.program))
+  const selectedProgram = programs.find((program) => program.id === Number(draft.program))
+  const canChooseScope = user.application_role === 'SUPER_ADMIN' && !cohort
+  const selectedBranches = draft.is_shared ? draft.participating_branches ?? [] : [currentBranch]
+  const instructors = users.filter((item) => selectedBranches.includes(item.branch) && item.application_role === 'INSTRUCTOR' && item.is_active)
+  const students = users.filter((item) => selectedBranches.includes(item.branch) && item.application_role === 'STUDENT' && item.is_active)
   const selectedInstructor = users.find((item) => item.id === Number(draft.instructor))
   const selectedStudents = students.filter((item) => draft.students.includes(item.id))
   const filteredStudents = students.filter((item) => `${fullName(item)} ${item.username}`.toLowerCase().includes(studentSearch.toLowerCase()))
@@ -249,6 +257,11 @@ export function CohortWizard({ cohort, branches, users, user, busy, onCancel, on
     { label: 'Start and end dates', ready: Boolean(draft.start_date && draft.end_date && dateOrderValid) },
     { label: 'One assigned instructor', ready: Boolean(selectedInstructor) },
     { label: 'At least one student', ready: selectedStudents.length > 0 },
+    ...(draft.is_shared ? [
+      { label: 'Organization-wide program', ready: Boolean(selectedProgram && selectedProgram.branch === null) },
+      { label: 'At least two participating branches', ready: selectedBranches.length >= 2 },
+      { label: 'Cohort timezone', ready: Boolean(draft.timezone?.trim()) },
+    ] : []),
   ]
   const canConfirm = checks.every((check) => check.ready)
 
@@ -279,7 +292,7 @@ export function CohortWizard({ cohort, branches, users, user, busy, onCancel, on
   return (
     <section className="space-y-5">
       <div className="flex items-start justify-between gap-4 border-b border-hub-line pb-4">
-        <p className="text-sm text-hub-muted">{draft.name || 'Untitled draft'} · {branch?.name ?? 'Choose a branch'}</p>
+        <p className="text-sm text-hub-muted">{draft.name || 'Untitled draft'} · {draft.is_shared ? 'Organization-wide' : branch?.name ?? 'Choose a branch'}</p>
         <span className={`hidden px-2.5 py-1 text-xs font-semibold sm:inline-flex ${STATUS_STYLES[draft.status]}`}>{STATUS_LABELS[draft.status]}</span>
       </div>
 
@@ -307,11 +320,12 @@ export function CohortWizard({ cohort, branches, users, user, busy, onCancel, on
           {step === 0 && (
             <div className="max-w-3xl space-y-5">
               <h2 className="text-lg font-semibold">Cohort details</h2>
-              {user.application_role === 'SUPER_ADMIN' && !cohort ? (
+              {canChooseScope && <fieldset className="space-y-3"><legend className="text-sm font-medium">Cohort scope</legend><div className="flex flex-wrap gap-5"><label className="flex min-h-10 items-center gap-2 text-sm"><input type="radio" name="cohort-scope" checked={!draft.is_shared} onChange={() => setDraft((current) => ({ ...current, is_shared: false, branch: branches.find((item) => item.is_active)?.id ?? '', participating_branches: [], timezone: '', instructor: null, students: [] }))} />Single branch</label><label className="flex min-h-10 items-center gap-2 text-sm"><input type="radio" name="cohort-scope" checked={draft.is_shared} onChange={() => setDraft((current) => ({ ...current, is_shared: true, branch: null, program: programs.find((program) => program.id === Number(current.program))?.branch === null ? current.program : '', participating_branches: [], timezone: '', instructor: null, students: [] }))} />Multiple branches</label></div></fieldset>}
+              {!draft.is_shared && (user.application_role === 'SUPER_ADMIN' && !cohort ? (
                 <label className="block text-sm font-medium">Branch
                   <select value={draft.branch} onChange={(event) => {
                     const nextBranch = Number(event.target.value)
-                    setDraft((current) => ({ ...current, branch: nextBranch, instructor: null, students: [] }))
+                    setDraft((current) => ({ ...current, branch: nextBranch, program: programs.find((program) => program.id === Number(current.program))?.branch == null ? current.program : '', instructor: null, students: [] }))
                     setFormError('')
                     setFieldError('')
                   }} className="mt-1.5 min-h-11 w-full border border-hub-line bg-white px-3 text-sm focus:border-hub-purple focus:outline-none focus:ring-2 focus:ring-hub-purple/15">
@@ -323,7 +337,24 @@ export function CohortWizard({ cohort, branches, users, user, busy, onCancel, on
                   <span className="block text-xs font-semibold uppercase text-hub-muted">Assigned branch</span>
                   <span className="mt-1 block text-sm font-medium">{branch?.name ?? 'Branch unavailable'}</span>
                 </div>
-              )}
+              ))}
+              <label className="block text-sm font-medium">Program
+                <select value={draft.program ?? ''} disabled={Boolean(cohort && (cohort.status !== 'DRAFT' || cohort.is_shared))} onChange={(event) => {
+                  const programId = event.target.value ? Number(event.target.value) : ''
+                  const nextProgram = programs.find((program) => program.id === programId)
+                  setDraft((current) => ({ ...current, program: programId, is_shared: nextProgram?.branch === null || !programId ? current.is_shared : false, participating_branches: nextProgram?.branch === null || !programId ? current.participating_branches : [], students: nextProgram?.branch === null || !programId ? current.students : current.students.filter((id) => users.find((person) => person.id === id)?.branch === currentBranch) }))
+                  setFormError('')
+                }} className="mt-1.5 min-h-11 w-full border border-hub-line bg-white px-3 text-sm focus:border-hub-purple focus:outline-none focus:ring-2 focus:ring-hub-purple/15 disabled:bg-[#f4f2f4] disabled:text-hub-muted">
+                  <option value="">No program selected</option>
+                  {availablePrograms.map((program) => <option key={program.id} value={program.id}>{program.name}{program.branch === null ? ' (Organization-wide)' : ''}{!program.is_active ? ' (Inactive)' : ''}</option>)}
+                </select>
+              </label>
+              {draft.is_shared && <>
+                <fieldset className="space-y-2"><legend className="text-sm font-medium">Participating branches</legend><div className="divide-y divide-hub-line border-y border-hub-line bg-white">{branches.filter((item) => item.is_active || selectedBranches.includes(item.id)).map((item) => <label key={item.id} className="flex min-h-11 items-center gap-3 px-3 text-sm"><input type="checkbox" checked={selectedBranches.includes(item.id)} disabled={Boolean(cohort)} onChange={(event) => setDraft((current) => ({ ...current, participating_branches: event.target.checked ? [...current.participating_branches, item.id] : current.participating_branches.filter((id) => id !== item.id), instructor: !event.target.checked && users.find((person) => person.id === current.instructor)?.branch === item.id ? null : current.instructor, students: event.target.checked ? current.students : current.students.filter((id) => users.find((person) => person.id === id)?.branch !== item.id) }))} /><span>{item.name}</span></label>)}</div></fieldset>
+                <label className="block text-sm font-medium">Cohort timezone<input value={draft.timezone ?? ''} disabled={Boolean(cohort)} onChange={(event) => update('timezone', event.target.value)} required placeholder="e.g. Africa/Accra" className="mt-1.5 min-h-11 w-full border border-hub-line bg-white px-3 text-sm focus:border-hub-purple focus:outline-none disabled:bg-[#f4f2f4]" /></label>
+                <p className="text-xs text-hub-muted">Participating branches and timezone are fixed after the cohort is created.</p>
+                {selectedBranches.length < 2 && <p role="status" className="text-sm text-hub-muted">Select at least two branches to save this cohort.</p>}
+              </>}
               <label className="block text-sm font-medium">Cohort name
                 <input value={draft.name} onChange={(event) => update('name', event.target.value)} aria-invalid={fieldError === 'name'} placeholder="e.g. Foundations · January 2027" className="mt-1.5 min-h-11 w-full border border-hub-line bg-white px-3 text-sm placeholder:text-hub-muted/80 focus:border-hub-purple focus:outline-none focus:ring-2 focus:ring-hub-purple/15" />
               </label>
@@ -346,7 +377,7 @@ export function CohortWizard({ cohort, branches, users, user, busy, onCancel, on
             <div className="max-w-3xl space-y-7">
               <div>
                 <h2 className="text-lg font-semibold">Assign an instructor</h2>
-                <p className="mt-1 text-sm text-hub-muted">Choose one active instructor from {branch?.name ?? 'this branch'}.</p>
+                <p className="mt-1 text-sm text-hub-muted">Choose one active instructor from {draft.is_shared ? 'a participating branch' : branch?.name ?? 'this branch'}.</p>
               </div>
               <section className="space-y-3">
                 <h3 className="text-xs font-bold uppercase text-hub-muted">Assigned instructor</h3>
@@ -360,11 +391,11 @@ export function CohortWizard({ cohort, branches, users, user, busy, onCancel, on
                     <label key={instructor.id} className="flex min-h-16 cursor-pointer items-center gap-3 px-3 py-3 hover:bg-[#fbf8fc]">
                       <input type="radio" name="instructor" checked={Number(draft.instructor) === instructor.id} onChange={() => update('instructor', instructor.id)} className="size-4 accent-[#94007e]" />
                       <span className="grid size-9 shrink-0 place-items-center bg-[#efe5ef] text-xs font-bold text-hub-purple">{instructor.first_name[0]}{instructor.last_name[0]}</span>
-                      <span className="min-w-0 flex-1"><span className="block truncate text-sm font-semibold">{fullName(instructor)}</span><span className="block truncate text-xs text-hub-muted">{instructor.email}</span></span>
+                      <span className="min-w-0 flex-1"><span className="block truncate text-sm font-semibold">{fullName(instructor)}</span><span className="block truncate text-xs text-hub-muted">{instructor.email}{draft.is_shared ? ` · ${branches.find((item) => item.id === instructor.branch)?.name ?? 'Branch unavailable'}` : ''}</span></span>
                       {Number(draft.instructor) === instructor.id && <CheckCircle2 className="text-hub-purple" size={18} aria-label="Selected" />}
                     </label>
                   ))}
-                  {filteredInstructors.length === 0 && <p className="px-4 py-8 text-center text-sm text-hub-muted">No active instructors found in this branch.</p>}
+                  {filteredInstructors.length === 0 && <p className="px-4 py-8 text-center text-sm text-hub-muted">No active instructors found in the selected branches.</p>}
                 </div>
                 {draft.instructor && <button type="button" onClick={() => update('instructor', null)} className="text-sm font-semibold text-hub-purple underline underline-offset-4">Remove instructor assignment</button>}
               </section>
@@ -376,7 +407,7 @@ export function CohortWizard({ cohort, branches, users, user, busy, onCancel, on
               <div className="flex items-end justify-between gap-4">
                 <div>
                   <h2 className="text-lg font-semibold">Build the student roster</h2>
-                  <p className="mt-1 text-sm text-hub-muted">Select existing students from {branch?.name ?? 'this branch'}.</p>
+                  <p className="mt-1 text-sm text-hub-muted">Select existing students from {draft.is_shared ? 'the participating branches' : branch?.name ?? 'this branch'}.</p>
                 </div>
                 <span className="shrink-0 text-sm font-semibold tabular-nums">{selectedStudents.length} selected</span>
               </div>
@@ -392,7 +423,7 @@ export function CohortWizard({ cohort, branches, users, user, busy, onCancel, on
                     <span className="grid size-9 shrink-0 place-items-center bg-[#f0edf0] text-xs font-bold text-hub-ink">{student.first_name[0]}{student.last_name[0]}</span>
                     <span className="min-w-0 flex-1">
                       <span className="block truncate text-sm font-semibold">{fullName(student)}</span>
-                      <span className="block truncate text-xs text-hub-muted">{student.email}</span>
+                      <span className="block truncate text-xs text-hub-muted">{student.email}{draft.is_shared ? ` · ${branches.find((item) => item.id === student.branch)?.name ?? 'Branch unavailable'}` : ''}</span>
                     </span>
                     {draft.students.includes(student.id) && <CheckCircle2 className="text-hub-purple" size={18} aria-hidden="true" />}
                   </label>
@@ -411,7 +442,9 @@ export function CohortWizard({ cohort, branches, users, user, busy, onCancel, on
                 </div>
                 <dl className="divide-y divide-hub-line border-y border-hub-line bg-white">
                   <ReviewRow label="Cohort">{draft.name || 'Not added'}</ReviewRow>
-                  <ReviewRow label="Branch">{branch?.name ?? 'Not assigned'}</ReviewRow>
+                  <ReviewRow label="Program">{selectedProgram?.name ?? 'Not selected'}</ReviewRow>
+                  {!draft.is_shared && <ReviewRow label="Branch">{branch?.name ?? 'Not assigned'}</ReviewRow>}
+                  {draft.is_shared && <><ReviewRow label="Participating branches">{branches.filter((item) => selectedBranches.includes(item.id)).map((item) => item.name).join(', ')}</ReviewRow><ReviewRow label="Timezone">{draft.timezone}</ReviewRow></>}
                   <ReviewRow label="Dates">{displayDate(draft.start_date)} to {displayDate(draft.end_date)}</ReviewRow>
                   <ReviewRow label="Instructor">{selectedInstructor ? fullName(selectedInstructor) : 'Not assigned'}</ReviewRow>
                   <ReviewRow label="Students">{selectedStudents.length ? selectedStudents.map(fullName).join(', ') : 'None enrolled'}</ReviewRow>
@@ -437,7 +470,7 @@ export function CohortWizard({ cohort, branches, users, user, busy, onCancel, on
         <button type="button" onClick={onCancel} className="min-h-10 px-2 text-sm font-semibold text-hub-muted hover:text-hub-ink">Cancel</button>
         <div className="flex flex-wrap items-center gap-2">
           {step > 0 && <button type="button" onClick={() => setStep((current) => current - 1)} className="inline-flex min-h-10 items-center gap-2 border border-hub-line bg-white px-3 text-sm font-semibold hover:border-hub-purple"><ArrowLeft size={16} aria-hidden="true" />Back</button>}
-          <button type="button" disabled={busy} onClick={() => save(cohort ? draft.status : 'DRAFT')} className="min-h-10 border border-hub-line bg-white px-3 text-sm font-semibold hover:border-hub-purple disabled:opacity-50">{cohort ? 'Save changes' : 'Save draft'}</button>
+          <button type="button" disabled={busy || (draft.is_shared && (selectedBranches.length < 2 || !selectedProgram || !draft.timezone?.trim()))} onClick={() => save(cohort ? draft.status : 'DRAFT')} className="min-h-10 border border-hub-line bg-white px-3 text-sm font-semibold hover:border-hub-purple disabled:opacity-50">{cohort ? 'Save changes' : 'Save draft'}</button>
           {step < 3 ? (
             <button type="button" onClick={() => setStep((current) => Math.min(3, current + 1))} className="inline-flex min-h-10 items-center gap-2 bg-hub-purple px-4 text-sm font-semibold text-white hover:bg-hub-purple-dark">Continue<ArrowRight size={16} aria-hidden="true" /></button>
           ) : (
@@ -464,7 +497,8 @@ export function CohortDetail({ cohort, branches, users, user, onBack, onEdit, on
   const branch = branches.find((item) => item.id === cohort.branch)
   const instructor = users.find((item) => item.id === cohort.instructor)
   const roster = cohort.students.map((id) => users.find((item) => item.id === id)).filter(Boolean)
-  const availableStudents = users.filter((item) => item.application_role === 'STUDENT' && item.branch === cohort.branch && item.is_active && !cohort.students.includes(item.id))
+  const allowedBranches = cohort.is_shared ? cohort.participating_branches : [cohort.branch]
+  const availableStudents = users.filter((item) => item.application_role === 'STUDENT' && allowedBranches.includes(item.branch) && item.is_active && !cohort.students.includes(item.id))
   const canManage = user.application_role === 'SUPER_ADMIN' || user.application_role === 'BRANCH_ADMIN'
   const canSend = canManage || (user.application_role === 'INSTRUCTOR' && user.id === cohort.instructor)
 
@@ -526,7 +560,7 @@ export function CohortDetail({ cohort, branches, users, user, onBack, onEdit, on
               <h1 className="max-w-full break-words text-2xl font-semibold tracking-tight">{cohort.name || 'Untitled draft'}</h1>
               <StatusFlag status={cohort.status} />
             </div>
-            <p className="mt-1 text-sm text-hub-muted">{branch?.name} · Updated {new Date(cohort.updated_at).toLocaleDateString()}</p>
+            <p className="mt-1 text-sm text-hub-muted">{cohort.is_shared ? 'Organization-wide' : branch?.name} · Updated {new Date(cohort.updated_at).toLocaleDateString()}</p>
           </div>
         </div>
         <div className="flex flex-wrap gap-2"><button type="button" onClick={onSessions} className="inline-flex min-h-10 items-center gap-2 border border-hub-line bg-white px-3 text-sm font-semibold hover:border-hub-purple hover:text-hub-purple"><ClipboardList size={15} aria-hidden="true" />Sessions & attendance</button>{canManage && <button type="button" onClick={onEdit} className="inline-flex min-h-10 items-center gap-2 border border-hub-line bg-white px-3 text-sm font-semibold hover:border-hub-purple hover:text-hub-purple"><Pencil size={15} aria-hidden="true" />Edit cohort</button>}</div>
@@ -539,7 +573,9 @@ export function CohortDetail({ cohort, branches, users, user, onBack, onEdit, on
           <section>
             <h2 className="text-sm font-semibold">Cohort details</h2>
             <dl className="mt-3 grid gap-x-8 gap-y-4 border-y border-hub-line bg-white p-4 sm:grid-cols-2">
-              <DetailValue label="Branch">{branch?.name}</DetailValue>
+              {!cohort.is_shared && <DetailValue label="Branch">{branch?.name}</DetailValue>}
+              {cohort.is_shared && <><DetailValue label="Participating branches">{(cohort.participating_branch_details ?? []).map((item) => item.name).join(', ')}</DetailValue><DetailValue label="Timezone">{cohort.timezone}</DetailValue></>}
+              <DetailValue label="Program">{cohort.program_name ?? 'Not assigned'}</DetailValue>
               <DetailValue label="Assigned instructor">{instructor ? fullName(instructor) : 'Not assigned'}</DetailValue>
               <DetailValue label="Start date">{displayDate(cohort.start_date)}</DetailValue>
               <DetailValue label="End date">{displayDate(cohort.end_date)}</DetailValue>

@@ -1,8 +1,8 @@
 {
   "id": "/",
-  "name": "MembershipHub",
-  "short_name": "MembershipHub",
-  "description": "Manage membership classes and stay connected with your cohort.",
+  "name": "Training Hub",
+  "short_name": "Training Hub",
+  "description": "Manage church training and stay connected with your cohort.",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",

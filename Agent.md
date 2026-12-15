@@ -1,10 +1,10 @@
-# MembershipHub --- Agent Guide
+# Training Hub --- Agent Guide
 
 ## 1. Project overview
 
-**Project name:** MembershipHub
+**Product name:** Training Hub
 
-MembershipHub is a multi-branch church membership-class management
+Training Hub is a multi-branch church training management
 platform. It helps a church centrally manage its membership classes
 while allowing individual branches to run their own cohorts and manage
 their students, instructors, sessions, attendance, assessments, and
@@ -35,7 +35,7 @@ owner explicitly changes them.
 ### Organization structure
 
 -   **Organization:** The church or central institution using
-    MembershipHub.
+    Training Hub.
 -   **Branch:** A location or organizational unit belonging to the
     organization.
 -   **Cohort:** A particular membership-class group run by a branch over
@@ -76,7 +76,7 @@ backend permission checks and must not rely on frontend controls.
 
 The initial Django superuser is a technical administrator account; use
 the application Super Admin setup command for application access. Django's technical
-`is_superuser` flag and MembershipHub's application roles are distinct
+`is_superuser` flag and Training Hub's application roles are distinct
 concerns; the implementation should not treat any `is_staff` or
 `is_superuser` flag alone as a complete role model.
 
@@ -248,7 +248,7 @@ Confirm detailed requirements before locking down the schema.
 
 ### Teach, do not just generate
 
-The project owner is using MembershipHub to learn Python and Django
+The project owner is using Training Hub to learn Python and Django
 while applying software-engineering practices.
 
 When guiding the owner:
@@ -382,7 +382,7 @@ relevant:
 
 ## 12. Agent operating principle
 
-**Build MembershipHub as a secure, understandable, maintainable learning
+**Build Training Hub as a secure, understandable, maintainable learning
 project.**
 
 Prioritize correctness, clear domain modeling, backend-enforced

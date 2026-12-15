@@ -35,6 +35,51 @@ class Branch(models.Model):
             raise ValidationError({"timezone": "Enter a valid IANA timezone."}) from error
 
 
+class Program(models.Model):
+    name = models.CharField(max_length=180)
+    description = models.TextField(blank=True)
+    branch = models.ForeignKey(
+        Branch,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="programs",
+    )
+    is_active = models.BooleanField(default=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ("name", "pk")
+        constraints = [
+            models.UniqueConstraint(
+                Lower("name"), "branch",
+                condition=models.Q(branch__isnull=False),
+                name="unique_program_name_per_branch_ci",
+            ),
+            models.UniqueConstraint(
+                Lower("name"),
+                condition=models.Q(branch__isnull=True),
+                name="unique_global_program_name_ci",
+            ),
+        ]
+
+    def __str__(self):
+        return self.name
+
+    def clean(self):
+        super().clean()
+        self.name = self.name.strip()
+        if not self.name:
+            raise ValidationError({"name": "Program name cannot be blank."})
+        if self.pk and Program.objects.filter(pk=self.pk).exclude(branch_id=self.branch_id).exists():
+            raise ValidationError({"branch": "A program's ownership cannot be changed."})
+
+    def save(self, *args, **kwargs):
+        self.full_clean()
+        super().save(*args, **kwargs)
+
+
 class Curriculum(models.Model):
     branch = models.ForeignKey(
         Branch,
@@ -363,6 +408,22 @@ class Cohort(models.Model):
     branch = models.ForeignKey(
         Branch,
         on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="cohorts",
+    )
+    is_shared = models.BooleanField(default=False)
+    participating_branches = models.ManyToManyField(
+        Branch,
+        blank=True,
+        related_name="shared_cohorts",
+    )
+    timezone = models.CharField(max_length=64, blank=True)
+    program = models.ForeignKey(
+        Program,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
         related_name="cohorts",
     )
     curriculum = models.ForeignKey(
@@ -409,6 +470,10 @@ class Cohort(models.Model):
                 condition=~models.Q(name=""),
                 name="unique_cohort_name_per_branch_ci",
             ),
+            models.CheckConstraint(
+                condition=models.Q(is_shared=True) | models.Q(branch__isnull=False),
+                name="cohort_single_branch_required",
+            ),
         ]
 
     def __str__(self):
@@ -424,11 +489,33 @@ class Cohort(models.Model):
         instructor_id = getattr(self, "instructor_id", None)
         instructor = cast(User | None, getattr(self, "instructor", None))
         branch_id = getattr(self, "branch_id", None)
+        program = cast(Program | None, getattr(self, "program", None))
+        if not self.is_shared and branch_id is None:
+            errors["branch"] = "A single-branch cohort requires a branch."
+        if program is not None and program.branch_id is not None and program.branch_id != branch_id:
+            errors["program"] = "The program must be global or belong to the cohort's branch."
+        if self.is_shared:
+            if program is None or program.branch_id is not None:
+                errors["program"] = "A shared cohort requires an organization-wide program."
+            try:
+                ZoneInfo(self.timezone)
+            except (ValueError, ZoneInfoNotFoundError):
+                errors["timezone"] = "A shared cohort requires a valid IANA timezone."
+        if self.pk:
+            previous_program = Cohort.objects.filter(pk=self.pk).values("program_id", "status", "is_shared", "timezone").first()
+            if previous_program and previous_program["status"] != self.Status.DRAFT and previous_program["program_id"] != self.program_id:
+                errors["program"] = "A cohort's program cannot change after it leaves Draft."
+            if previous_program and previous_program["is_shared"] != self.is_shared:
+                errors["is_shared"] = "A cohort's sharing scope cannot be changed after creation."
+            if previous_program and self.is_shared and previous_program["timezone"] != self.timezone:
+                errors["timezone"] = "A shared cohort's timezone cannot be changed after creation."
         if instructor_id and instructor is not None:
             if instructor.application_role != instructor.ApplicationRole.INSTRUCTOR:
                 errors["instructor"] = "The assigned user must have the Instructor role."
-            elif getattr(instructor, "branch_id", None) != branch_id:
+            elif not self.is_shared and getattr(instructor, "branch_id", None) != branch_id:
                 errors["instructor"] = "The Instructor must belong to the cohort's branch."
+            elif self.is_shared and self.pk and not self.participating_branches.filter(pk=instructor.branch_id).exists():
+                errors["instructor"] = "The Instructor must belong to a participating branch."
             elif not instructor.is_active:
                 errors["instructor"] = "Inactive users cannot be assigned as instructors."
 
@@ -466,6 +553,10 @@ class Cohort(models.Model):
 
         if errors:
             raise ValidationError(errors)
+
+    @property
+    def schedule_timezone(self):
+        return self.timezone if self.is_shared else self.branch.timezone
 
     def save(self, *args, **kwargs):
         previous = None
@@ -521,7 +612,12 @@ class Enrollment(models.Model):
         if cohort_id and student_id and cohort is not None and student is not None:
             if student.application_role != student.ApplicationRole.STUDENT:
                 raise ValidationError({"student": "Only Students can be enrolled in a cohort."})
-            if getattr(student, "branch_id", None) != getattr(cohort, "branch_id", None):
+            allowed_branch = (
+                cohort.participating_branches.filter(pk=student.branch_id).exists()
+                if cohort.is_shared
+                else student.branch_id == cohort.branch_id
+            )
+            if not allowed_branch:
                 raise ValidationError({"student": "Students can only enroll in cohorts in their branch."})
 
     def save(self, *args, **kwargs):
@@ -704,19 +800,48 @@ class QuestionBank(models.Model):
     branch = models.OneToOneField(
         Branch,
         on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="question_bank",
+    )
+    cohort = models.OneToOneField(
+        Cohort,
+        on_delete=models.CASCADE,
+        null=True,
+        blank=True,
         related_name="question_bank",
     )
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 
+    class Meta:
+        constraints = [
+            models.CheckConstraint(
+                condition=(models.Q(branch__isnull=False, cohort__isnull=True) | models.Q(branch__isnull=True, cohort__isnull=False)),
+                name="question_bank_one_scope",
+            ),
+        ]
+
     def __str__(self):
-        return f"{self.branch.name} Question Bank"
+        return f"{self.cohort.name if self.cohort_id else self.branch.name} Question Bank"
+
+    def clean(self):
+        super().clean()
+        if (self.branch_id is None) == (self.cohort_id is None):
+            raise ValidationError("A question bank must belong to exactly one branch or shared cohort.")
+        if self.cohort_id and not self.cohort.is_shared:
+            raise ValidationError({"cohort": "Only shared cohorts can have their own question bank."})
+
+    def save(self, *args, **kwargs):
+        self.full_clean()
+        super().save(*args, **kwargs)
 
 
 class Question(models.Model):
     class Type(models.TextChoices):
         SINGLE = "SINGLE", "Single answer"
         MULTIPLE = "MULTIPLE", "Multiple answers"
+        WRITTEN = "WRITTEN", "Theory (written answer)"
 
     bank = models.ForeignKey(
         QuestionBank,
@@ -726,6 +851,7 @@ class Question(models.Model):
     question_type = models.CharField(max_length=8, choices=Type.choices, default=Type.SINGLE)
     prompt = models.TextField()
     explanation = models.TextField(blank=True)
+    rubric = models.JSONField(default=list, blank=True)
     is_active = models.BooleanField(default=True)
     created_by = models.ForeignKey(
         "accounts.User",
@@ -793,7 +919,7 @@ class Assessment(models.Model):
         WHOLE = "WHOLE", "Whole assessment"
         PER_QUESTION = "PER_QUESTION", "Per question"
 
-    branch = models.ForeignKey(Branch, on_delete=models.PROTECT, related_name="assessments")
+    branch = models.ForeignKey(Branch, on_delete=models.PROTECT, related_name="assessments", null=True, blank=True)
     cohort = models.ForeignKey(
         Cohort,
         on_delete=models.CASCADE,
@@ -849,8 +975,11 @@ class Assessment(models.Model):
         branch_id = getattr(self, "branch_id", None)
         if (cohort_id is None) == (topic_id is None):
             errors["cohort"] = "Choose exactly one cohort or curriculum topic for this assessment."
-        if cohort_id and cohort is not None and getattr(cohort, "branch_id", None) != branch_id:
-            errors["cohort"] = "The cohort must belong to the assessment branch."
+        if cohort_id and cohort is not None:
+            if cohort.is_shared and branch_id is not None and not cohort.participating_branches.filter(pk=branch_id).exists():
+                errors["branch"] = "The assessment branch must belong to the shared cohort."
+            elif not cohort.is_shared and cohort.branch_id != branch_id:
+                errors["cohort"] = "The cohort must belong to the assessment branch."
         session = cast(Session | None, getattr(self, "session", None))
         if session is not None and (cohort_id is None or getattr(session, "cohort_id", None) != cohort_id):
             errors["session"] = "The session must belong to the selected cohort."
@@ -921,6 +1050,7 @@ class AssessmentQuestion(models.Model):
     options_snapshot = models.JSONField(default=list, blank=True)
     correct_option_ids_snapshot = models.JSONField(default=list, blank=True)
     explanation_snapshot = models.TextField(blank=True)
+    rubric_snapshot = models.JSONField(default=list, blank=True)
 
     class Meta:
         ordering = ("position", "pk")
@@ -941,7 +1071,10 @@ class AssessmentQuestion(models.Model):
             raise ValidationError("Published assessments are immutable.")
         if question_id and assessment_id and question is not None and assessment is not None:
             question_branch_id = getattr(question.bank, "branch_id", None)
-            if question_branch_id != getattr(assessment, "branch_id", None):
+            if assessment.cohort_id and assessment.cohort.is_shared:
+                if question.bank.cohort_id != assessment.cohort_id and not (assessment.branch_id is not None and question_branch_id == assessment.branch_id):
+                    raise ValidationError({"question": "Question and assessment must belong to the same shared cohort."})
+            elif question_branch_id != getattr(assessment, "branch_id", None):
                 raise ValidationError({"question": "Question and assessment must belong to the same branch."})
 
     def save(self, *args, **kwargs):
@@ -979,8 +1112,11 @@ class AssessmentAnswer(models.Model):
     attempt = models.ForeignKey(AssessmentAttempt, on_delete=models.CASCADE, related_name="answers")
     assessment_question = models.ForeignKey(AssessmentQuestion, on_delete=models.PROTECT, related_name="answers")
     selected_option_ids = models.JSONField(default=list, blank=True)
+    text_answer = models.TextField(blank=True)
     is_correct = models.BooleanField(null=True, blank=True)
     points_awarded = models.DecimalField(max_digits=7, decimal_places=2, default=Decimal("0.00"))
+    automatic_points = models.DecimalField(max_digits=7, decimal_places=2, null=True, blank=True)
+    rubric_results = models.JSONField(default=list, blank=True)
     submitted_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:
@@ -998,6 +1134,27 @@ class AssessmentAnswer(models.Model):
     def save(self, *args, **kwargs):
         self.full_clean()
         super().save(*args, **kwargs)
+
+
+class AssessmentAnswerOverride(models.Model):
+    answer = models.ForeignKey(AssessmentAnswer, on_delete=models.PROTECT, related_name="overrides")
+    previous_points = models.DecimalField(max_digits=7, decimal_places=2)
+    new_points = models.DecimalField(max_digits=7, decimal_places=2)
+    reason = models.TextField()
+    changed_by = models.ForeignKey("accounts.User", on_delete=models.PROTECT, related_name="assessment_overrides")
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ("created_at", "pk")
+
+    def save(self, *args, **kwargs):
+        if self.pk is not None:
+            raise ValidationError("Score override records cannot be changed.")
+        self.full_clean()
+        super().save(*args, **kwargs)
+
+    def delete(self, *args, **kwargs):
+        raise ValidationError("Score override records cannot be deleted.")
 
 
 class GraduationRequirements(models.Model):

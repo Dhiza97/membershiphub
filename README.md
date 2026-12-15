@@ -1,6 +1,6 @@
-# MembershipHub
+# Training Hub
 
-MembershipHub is a multi-branch church membership-class management platform. It provides tools to manage branches, cohorts, students, instructors, sessions, teaching notes, attendance, assessments, assignments, graduation results, and certificates.
+Training Hub is a multi-branch church training management platform. It provides tools to manage branches, cohorts, students, instructors, sessions, teaching notes, attendance, assessments, assignments, graduation results, and certificates.
 
 The project is split into a React/Vite frontend and a Django REST Framework backend, backed by PostgreSQL.
 
@@ -38,13 +38,15 @@ python manage.py migrate
 python manage.py runserver 127.0.0.1:8000
 ```
 
+The programs migration creates an organization-wide Membership Training program and links existing cohorts to it without changing their sessions, attendance, results, or curriculum snapshots. Back up the database before applying migrations.
+
 Run the backend tests with:
 
 ```sh
 python manage.py test
 ```
 
-To create a MembershipHub application Super Admin, run this from the repository root and enter the password when prompted:
+To create a Training Hub application Super Admin, run this from the repository root and enter the password when prompted:
 
 ```sh
 backend/.venv/bin/python backend/manage.py create_app_super_admin admin@example.com
@@ -72,9 +74,13 @@ node --test src/services/api.test.js
 
 Vite proxies `/api/` requests to `http://127.0.0.1:8000`. Set `VITE_API_PROXY_TARGET` if Django is listening at a different address. The frontend uses session cookies and CSRF protection. For production, serve the frontend and Django API under the same origin, routing `/api/` to Django.
 
-Sign in on the frontend using a Django account or a MembershipHub application account.
+Sign in on the frontend using a Django account or a Training Hub application account.
 
 Branch administrators can create cohorts, enroll students, and add sessions. Each session can contain a staff-only teaching note, assessments, assignments, and attendance records. Students can see published assessments and activated assignments for their enrolled cohorts.
+
+Quizzes and examinations support Theory (written answer) questions with weighted rubric phrases, alongside single- and multiple-answer questions. The automatic score is the question's points multiplied by the matched weights divided by all weights; each phrase counts once. Matching ignores case, Unicode composition, and repeated whitespace, but does not infer meaning or synonyms. Published assessments retain their rubric snapshot. Authorized staff can review the matches and override scores with a reason; participants see scores only after release. Existing finalized graduation snapshots remain unchanged after a score correction and can be finalized again if needed. Older assessments labeled Theory remain available; choose Quiz or Examination when editing a legacy draft or making a new version.
+
+Super Admins can create organization-wide or branch-owned programs; Branch Admins can create programs for their own branch and use organization-wide programs. Cohorts may select an active program while in Draft; the association is locked after Draft. For an organization-wide program, a Super Admin can create a shared cohort with at least two participating branches and a chosen timezone, without assigning a host branch. The instructor must belong to a participating branch. Participating branches and timezone are fixed after creation. Only Super Admins and the assigned instructor can manage or view the shared cohort; enrolled students can access their own learning activities. Program versions, standalone exam links, uploaded training materials, and the calendar are planned but not yet available.
 
 Branch Admins, Instructors, and Students see an optional Getting started checklist on their dashboard. It records visits to relevant areas, not completion of the underlying tasks. Progress and dismissal are stored per account and role in the current browser; they do not sync across devices and can be cleared with browser data. The checklist can be reopened from the dashboard. Existing users also see it on a browser where it has not been dismissed.
 
@@ -82,7 +88,7 @@ See [Architecture and improvement priorities](docs/architecture.md) for system b
 
 ## Notifications and PWA
 
-MembershipHub can be installed from a supported browser. In Notifications, users can read cohort messages and control session reminders and browser notifications. Branch administrators and assigned instructors can send messages to enrolled students from the cohort page. Browser notifications require HTTPS (localhost is supported for development); on iOS, install the app to the Home Screen before enabling notifications.
+Training Hub can be installed from a supported browser. In Notifications, users can read cohort messages and control session reminders and browser notifications. Branch administrators and assigned instructors can send messages to enrolled students from the cohort page. Browser notifications require HTTPS (localhost is supported for development); on iOS, install the app to the Home Screen before enabling notifications.
 
 In-app notifications work without Web Push configuration. To enable browser push, generate a private key once from the `backend` directory:
 

@@ -62,6 +62,7 @@ export function SessionManager({ cohort, sessions, assessments, users, branches,
   })
   const [error, setError] = useState('')
   const branch = branches.find((item) => item.id === cohort.branch)
+  const sessionTimezone = cohort.is_shared ? cohort.timezone : branch?.timezone
   const instructor = users.find((item) => item.id === cohort.instructor)
   const orderedSessions = [...sessions].sort((left, right) => `${left.date} ${left.start_time}`.localeCompare(`${right.date} ${right.start_time}`))
   const selectedSession = sessions.find((session) => session.id === selectedSessionId)
@@ -109,14 +110,14 @@ export function SessionManager({ cohort, sessions, assessments, users, branches,
       <div className="flex flex-wrap items-start justify-between gap-4 border-b border-hub-line pb-5">
         <div className="flex items-start gap-3">
           <button type="button" onClick={selectedSession ? () => setSelectedSessionId(null) : showReport ? () => setShowReport(false) : onBack} aria-label="Back" className="mt-1 grid size-9 shrink-0 place-items-center border border-hub-line bg-white hover:border-hub-purple hover:text-hub-purple"><ArrowLeft size={17} aria-hidden="true" /></button>
-          <div className="min-w-0"><h1 className="break-words text-2xl font-semibold tracking-tight">{title}</h1><p className="mt-1 text-sm text-hub-muted">{cohort.name} · {branch?.name} · {branch?.timezone}</p></div>
+          <div className="min-w-0"><h1 className="break-words text-2xl font-semibold tracking-tight">{title}</h1><p className="mt-1 text-sm text-hub-muted">{cohort.name} · {cohort.is_shared ? 'Organization-wide' : branch?.name} · {sessionTimezone}</p></div>
         </div>
         {!selectedSession && !showReport && canEdit && <div className="flex flex-wrap gap-2"><button type="button" onClick={() => setShowReport(true)} className="inline-flex min-h-10 items-center gap-2 border border-hub-line bg-white px-3 text-sm font-semibold hover:border-hub-purple"><ClipboardCheck size={16} aria-hidden="true" />Attendance report</button><button type="button" onClick={() => { setError(''); setEditingSession(null); setCreating(true) }} className="inline-flex min-h-10 items-center gap-2 bg-hub-purple px-3 text-sm font-semibold text-white hover:bg-hub-purple-dark"><Plus size={16} aria-hidden="true" />New session</button></div>}
       </div>
-      <p className="text-xs text-hub-muted">Times shown in {branch?.timezone}. Instructor: {instructor?.first_name} {instructor?.last_name}</p>
+      <p className="text-xs text-hub-muted">Times shown in {sessionTimezone}. Instructor: {instructor?.first_name} {instructor?.last_name}</p>
       {error && !creating && <p role="alert" className="border border-red-300 bg-red-50 px-3 py-2 text-sm text-red-900">{error}</p>}
 
-      {creating && <Drawer title={editingSession ? 'Edit session' : 'New session'} busy={busy} onClose={() => { setCreating(false); setEditingSession(null); setError('') }}>{(close) => <SessionEditor session={editingSession} busy={busy} branch={branch} cohort={cohort} onCancel={close} onSave={(input) => saveSession(input, close)} />}</Drawer>}
+      {creating && <Drawer title={editingSession ? 'Edit session' : 'New session'} busy={busy} onClose={() => { setCreating(false); setEditingSession(null); setError('') }}>{(close) => <SessionEditor session={editingSession} busy={busy} sessionTimezone={sessionTimezone} cohort={cohort} onCancel={close} onSave={(input) => saveSession(input, close)} />}</Drawer>}
 
       {selectedSession && (
         <SessionWorkspace
@@ -158,7 +159,7 @@ export function SessionManager({ cohort, sessions, assessments, users, branches,
   )
 }
 
-function SessionEditor({ session, cohort, branch, busy, onCancel, onSave }) {
+function SessionEditor({ session, cohort, sessionTimezone, busy, onCancel, onSave }) {
   const [error, setError] = useState('')
 
   async function submit(event) {
@@ -184,7 +185,7 @@ function SessionEditor({ session, cohort, branch, busy, onCancel, onSave }) {
 
   return (
     <form onSubmit={submit} className="space-y-4 p-4 sm:p-6">
-      <p className="text-xs text-hub-muted">Local time zone: {branch?.timezone}</p>
+      <p className="text-xs text-hub-muted">Local time zone: {sessionTimezone}</p>
       {error && <p role="alert" className="border border-red-300 bg-red-50 px-3 py-2 text-sm text-red-900">{error}</p>}
       <div className="grid gap-4 sm:grid-cols-2">
         <Field label="Session title" name="title" required maxLength={180} defaultValue={session?.title ?? ''} placeholder="e.g. Welcome and belonging" />

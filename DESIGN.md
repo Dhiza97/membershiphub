@@ -1,5 +1,5 @@
 ---
-name: MembershipHub
+name: Training Hub
 description: Branch-centered administration for people and membership cohorts.
 colors:
   hub-purple: "#94007e"
@@ -61,13 +61,13 @@ components:
     padding: "4px 10px"
 ---
 
-# Design System: MembershipHub
+# Design System: Training Hub
 
 ## Overview
 
 **Creative North Star: "The Branch Register"**
 
-MembershipHub is a crisp, operational workspace for administrators who move between branch records, people, and cohort rosters. Its interface is built around a stable status board: fixed columns keep branch ownership, instructor assignment, dates, roster size, and lifecycle state comparable without hiding the next action.
+Training Hub is a crisp, operational workspace for administrators who move between branch records, people, and cohort rosters. Its interface is built around a stable status board: fixed columns keep branch ownership, instructor assignment, dates, roster size, and lifecycle state comparable without hiding the next action.
 
 The system favors ruled white working surfaces over floating panels. Ink headers establish the table structure, purple marks the current action and location, and yellow is reserved for Ready state. The same compact sans-serif voice carries headings, labels, and records so the work stays legible at administrative density.
 

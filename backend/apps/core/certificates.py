@@ -15,7 +15,7 @@ def render_certificate_pdf(certificate, verification_url):
     page_width, page_height = landscape(A4)
     document = canvas.Canvas(buffer, pagesize=(page_width, page_height))
     document.setTitle(f"Certificate {certificate.certificate_number}")
-    document.setAuthor("MembershipHub")
+    document.setAuthor("Training Hub")
 
     document.setStrokeColor(PURPLE)
     document.setLineWidth(3)
@@ -27,7 +27,7 @@ def render_certificate_pdf(certificate, verification_url):
     center = page_width / 2
     document.setFillColor(PURPLE)
     document.setFont("Helvetica-Bold", 14)
-    document.drawCentredString(center, page_height - 105, "MEMBERSHIPHUB")
+    document.drawCentredString(center, page_height - 105, "TRAINING HUB")
     document.setFillColor(INK)
     document.setFont("Helvetica-Bold", 29)
     document.drawCentredString(center, page_height - 165, "CERTIFICATE OF COMPLETION")

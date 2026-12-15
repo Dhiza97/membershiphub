@@ -28,11 +28,13 @@ from .models import (
     Attendance,
     Assessment,
     AssessmentAnswer,
+    AssessmentAnswerOverride,
     AssessmentAttempt,
     AssessmentQuestion,
     Branch,
     Certificate,
     Cohort,
+    Program,
     CurriculumAssignment,
     Curriculum,
     CurriculumLesson,
@@ -53,6 +55,7 @@ from .models import (
     SessionAssignment,
 )
 from .certificates import render_certificate_pdf
+from .grading import grade_written_answer, normalize_answer
 from .notifications import deliver_push
 from .serializers import (
     AttendanceCreateSerializer,
@@ -62,8 +65,11 @@ from .serializers import (
     AssessmentQuestionAdminSerializer,
     AssessmentQuestionStudentSerializer,
     AssessmentSerializer,
+    RubricCriterionSerializer,
+    ScoreOverrideSerializer,
     AssessmentStudentSerializer,
     BranchSerializer,
+    ProgramSerializer,
     CertificateSerializer,
     CertificateUploadSerializer,
     CohortFilterSerializer,
@@ -171,17 +177,50 @@ class IsCurriculumStaff(BasePermission):
         )
 
 
+class ProgramScopeMixin:
+    def get_program_queryset(self):
+        user = self.request.user
+        queryset = Program.objects.select_related("branch")
+        if user.is_super_admin():
+            return queryset
+        if user.is_branch_admin() and user.branch_id:
+            return queryset.filter(Q(branch__isnull=True) | Q(branch_id=user.branch_id))
+        return queryset.none()
+
+
+class ProgramListCreateView(ProgramScopeMixin, ListCreateAPIView):
+    permission_classes = (IsAuthenticated, IsCohortManager)
+    serializer_class = ProgramSerializer
+
+    def get_queryset(self):
+        return self.get_program_queryset()
+
+
+class ProgramDetailView(ProgramScopeMixin, RetrieveUpdateAPIView):
+    permission_classes = (IsAuthenticated, IsCohortManager)
+    serializer_class = ProgramSerializer
+
+    def get_queryset(self):
+        return self.get_program_queryset()
+
+    def get_object(self):
+        program = super().get_object()
+        if self.request.method in ("PUT", "PATCH") and self.request.user.is_branch_admin() and program.branch_id is None:
+            raise PermissionDenied("Only Super Admins can edit global programs.")
+        return program
+
+
 class CohortScopeMixin:
     def get_cohort_queryset(self):
         request = cast(Request, getattr(self, "request"))
         user = request.user
-        queryset = Cohort.objects.select_related("branch", "instructor", "curriculum", "curriculum_version__curriculum").prefetch_related(
-            "enrollments__student"
+        queryset = Cohort.objects.select_related("branch", "program", "instructor", "curriculum", "curriculum_version__curriculum").prefetch_related(
+            "enrollments__student", "participating_branches"
         )
         if user.is_super_admin():
             return queryset
         if user.is_branch_admin() and user.branch_id:
-            return queryset.filter(branch_id=user.branch_id)
+            return queryset.filter(branch_id=user.branch_id, is_shared=False)
         if user.application_role == User.ApplicationRole.INSTRUCTOR:
             return queryset.filter(instructor_id=user.pk)
         return queryset.none()
@@ -211,7 +250,7 @@ class CohortListCreateView(CohortScopeMixin, ListCreateAPIView):
         if "status" in params:
             queryset = queryset.filter(status=params["status"])
         if "branch" in params:
-            queryset = queryset.filter(branch=params["branch"])
+            queryset = queryset.filter(Q(branch=params["branch"]) | Q(is_shared=True, participating_branches=params["branch"])).distinct()
         if "instructor" in params:
             queryset = queryset.filter(instructor=params["instructor"])
         if params.get("search"):
@@ -744,7 +783,7 @@ class StudentSessionListView(APIView):
         ).select_related("cohort__branch").distinct()
         upcoming = []
         for session in sessions:
-            branch_timezone = ZoneInfo(session.cohort.branch.timezone)
+            branch_timezone = ZoneInfo(session.cohort.schedule_timezone)
             ends_at = datetime.combine(session.date, session.end_time, tzinfo=branch_timezone)
             if ends_at <= now:
                 continue
@@ -755,7 +794,7 @@ class StudentSessionListView(APIView):
                 "date": session.date,
                 "start_time": session.start_time,
                 "end_time": session.end_time,
-                "timezone": session.cohort.branch.timezone,
+                "timezone": session.cohort.schedule_timezone,
                 "cohort_name": session.cohort.name,
             }))
         upcoming.sort(key=lambda item: (item[0], item[1]["id"]))
@@ -826,7 +865,7 @@ class CohortAttendanceReportView(CohortScopeMixin, APIView):
 
     def get(self, request, cohort_id):
         cohort = self.get_cohort()
-        branch_timezone = ZoneInfo(cohort.branch.timezone)
+        branch_timezone = ZoneInfo(cohort.schedule_timezone)
         enrollments = list(
             Enrollment.objects.filter(cohort=cohort)
             .select_related("student")
@@ -903,7 +942,7 @@ class CohortAttendanceReportView(CohortScopeMixin, APIView):
 
         return Response({
             "cohort": {"id": cohort.pk, "name": cohort.name},
-            "timezone": cohort.branch.timezone,
+            "timezone": cohort.schedule_timezone,
             "session_count": len(sessions),
             "completed_session_count": len(completed_sessions),
             "scheduled_session_count": sum(session.status == Session.Status.SCHEDULED for session in sessions),
@@ -938,12 +977,15 @@ class AssessmentScopeMixin:
         if user.is_super_admin():
             return queryset
         if user.is_branch_admin() and user.branch_id:
-            return queryset.filter(branch_id=user.branch_id)
+            return queryset.filter(branch_id=user.branch_id).exclude(cohort__is_shared=True)
         if user.application_role == User.ApplicationRole.INSTRUCTOR and user.branch_id:
-            return queryset.filter(branch_id=user.branch_id).filter(
-                Q(cohort__instructor_id=user.pk)
-                | Q(curriculum_topic__version__curriculum__cohorts__instructor_id=user.pk)
-                | Q(curriculum_topic__version__cohorts__instructor_id=user.pk)
+            return queryset.filter(
+                Q(cohort__is_shared=True, cohort__instructor_id=user.pk)
+                | (Q(branch_id=user.branch_id) & (
+                    Q(cohort__instructor_id=user.pk)
+                    | Q(curriculum_topic__version__curriculum__cohorts__instructor_id=user.pk)
+                    | Q(curriculum_topic__version__cohorts__instructor_id=user.pk)
+                ))
             ).distinct()
         return queryset.none()
 
@@ -951,11 +993,16 @@ class AssessmentScopeMixin:
         return get_object_or_404(self.get_assessment_queryset(), pk=assessment_id)
 
 
-class QuestionBankQuestionListCreateView(APIView):
+class QuestionBankQuestionListCreateView(CohortScopeMixin, APIView):
     permission_classes = (IsAuthenticated, IsAssessmentAuthor)
 
     def get_bank(self, request):
         user = request.user
+        cohort_id = request.query_params.get("cohort")
+        if cohort_id:
+            cohort = get_object_or_404(self.get_cohort_queryset(), pk=cohort_id, is_shared=True)
+            bank, _ = QuestionBank.objects.get_or_create(cohort=cohort)
+            return bank
         branch_id = user.branch_id
         if user.is_super_admin():
             branch_id = request.query_params.get("branch")
@@ -990,7 +1037,9 @@ class QuestionBankQuestionDetailView(APIView):
     def get_question(self, request, question_id):
         user = request.user
         queryset = Question.objects.select_related("bank__branch").prefetch_related("options")
-        if not user.is_super_admin():
+        if user.application_role == User.ApplicationRole.INSTRUCTOR:
+            queryset = queryset.filter(Q(bank__branch_id=user.branch_id) | Q(bank__cohort__instructor_id=user.pk))
+        elif not user.is_super_admin():
             queryset = queryset.filter(bank__branch_id=user.branch_id)
         return get_object_or_404(queryset, pk=question_id)
 
@@ -1047,6 +1096,8 @@ class AssessmentPublishView(AssessmentScopeMixin, APIView):
         assessment = self.get_assessment(assessment_id)
         if assessment.status != Assessment.Status.DRAFT:
             raise ValidationError({"status": "Only a draft assessment can be published."})
+        if assessment.assessment_type == Assessment.Type.THEORY:
+            raise ValidationError({"assessment_type": "Choose Quiz or Examination before publishing."})
         items = list(
             AssessmentQuestion.objects.select_related("question")
             .filter(assessment=assessment)
@@ -1058,10 +1109,20 @@ class AssessmentPublishView(AssessmentScopeMixin, APIView):
             raise ValidationError({"questions": "Every question needs a positive time limit."})
         for item in items:
             options = list(QuestionOption.objects.filter(question=item.question).order_by("position", "pk"))
-            if len(options) < 2 or not any(option.is_correct for option in options):
-                raise ValidationError({"questions": f"Question {getattr(item, 'question_id', None)} needs at least two options and a correct answer."})
-            if item.question.question_type == Question.Type.SINGLE and sum(option.is_correct for option in options) != 1:
-                raise ValidationError({"questions": f"Question {getattr(item, 'question_id', None)} must have exactly one correct option."})
+            if item.question.question_type == Question.Type.WRITTEN:
+                rubric = RubricCriterionSerializer(data=item.question.rubric, many=True)
+                if not rubric.is_valid() or not 1 <= len(item.question.rubric) <= 40:
+                    raise ValidationError({"questions": f"Question {item.question_id} needs a valid weighted rubric."})
+                phrases = [normalize_answer(criterion["phrase"]) for criterion in rubric.validated_data]
+                if len(set(phrases)) != len(phrases):
+                    raise ValidationError({"questions": f"Question {item.question_id} has duplicate rubric phrases."})
+                item.rubric_snapshot = [{"phrase": criterion["phrase"], "weight": str(criterion["weight"])} for criterion in rubric.validated_data]
+            else:
+                if len(options) < 2 or not any(option.is_correct for option in options):
+                    raise ValidationError({"questions": f"Question {getattr(item, 'question_id', None)} needs at least two options and a correct answer."})
+                if item.question.question_type == Question.Type.SINGLE and sum(option.is_correct for option in options) != 1:
+                    raise ValidationError({"questions": f"Question {getattr(item, 'question_id', None)} must have exactly one correct option."})
+                item.rubric_snapshot = []
             item.prompt_snapshot = item.question.prompt
             item.question_type_snapshot = item.question.question_type
             item.options_snapshot = [{"id": option.pk, "text": option.text} for option in options]
@@ -1097,6 +1158,11 @@ class AssessmentNewVersionView(AssessmentScopeMixin, APIView):
         original = self.get_assessment(assessment_id)
         if original.status != Assessment.Status.PUBLISHED:
             raise ValidationError({"status": "Only a published assessment can be copied to a new draft."})
+        assessment_type = original.assessment_type
+        if assessment_type == Assessment.Type.THEORY:
+            assessment_type = request.data.get("assessment_type")
+            if assessment_type not in (Assessment.Type.QUIZ, Assessment.Type.EXAM):
+                raise ValidationError({"assessment_type": "Choose Quiz or Examination for the new version."})
         draft = Assessment.objects.create(
             branch=original.branch,
             cohort=original.cohort,
@@ -1104,7 +1170,7 @@ class AssessmentNewVersionView(AssessmentScopeMixin, APIView):
             curriculum_topic=original.curriculum_topic,
             title=original.title,
             description=original.description,
-            assessment_type=original.assessment_type,
+            assessment_type=assessment_type,
             timing_mode=original.timing_mode,
             duration_seconds=original.duration_seconds,
             attempt_limit=original.attempt_limit,
@@ -1139,19 +1205,57 @@ class AssessmentAttemptListView(AssessmentScopeMixin, APIView):
                 },
                 "answers": [
                     {
+                        "id": answer.pk,
                         "assessment_question": getattr(answer, "assessment_question_id", None),
                         "prompt": answer.assessment_question.prompt_snapshot,
+                        "question_type": answer.assessment_question.question_type_snapshot,
+                        "text_answer": answer.text_answer,
                         "selected_option_ids": answer.selected_option_ids,
                         "is_correct": answer.is_correct,
                         "points_awarded": answer.points_awarded,
+                        "maximum_points": answer.assessment_question.points,
+                        "automatic_points": answer.automatic_points,
+                        "rubric_results": answer.rubric_results,
+                        "overrides": [{"previous_points": entry.previous_points, "new_points": entry.new_points, "reason": entry.reason, "changed_by": entry.changed_by.get_full_name() or entry.changed_by.username, "created_at": entry.created_at} for entry in answer.overrides.all()],
                         "correct_option_ids": answer.assessment_question.correct_option_ids_snapshot,
                         "explanation": answer.assessment_question.explanation_snapshot,
                     }
-                    for answer in AssessmentAnswer.objects.filter(attempt=attempt).select_related("assessment_question")
+                    for answer in AssessmentAnswer.objects.filter(attempt=attempt).select_related("assessment_question").prefetch_related("overrides__changed_by")
                 ],
             }
             for attempt in attempts
         ])
+
+
+class AssessmentAnswerOverrideView(AssessmentScopeMixin, APIView):
+    permission_classes = (IsAuthenticated, IsAssessmentAuthor)
+
+    @transaction.atomic
+    def post(self, request, assessment_id, attempt_id, answer_id):
+        scoped_assessment = self.get_assessment(assessment_id)
+        assessment = Assessment.objects.select_for_update().get(pk=scoped_assessment.pk)
+        attempt = get_object_or_404(AssessmentAttempt.objects.select_for_update(), pk=attempt_id, assessment=assessment)
+        answer = get_object_or_404(AssessmentAnswer.objects.select_for_update().select_related("assessment_question"), pk=answer_id, attempt=attempt)
+        if attempt.status == AssessmentAttempt.Status.IN_PROGRESS or attempt.score is None:
+            raise ValidationError({"attempt": "Only submitted or timed-out attempts can be reviewed."})
+        if answer.assessment_question.question_type_snapshot != Question.Type.WRITTEN:
+            raise ValidationError({"answer": "Only written answers can be overridden."})
+        serializer = ScoreOverrideSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        new_points = serializer.validated_data["new_points"]
+        if new_points > answer.assessment_question.points:
+            raise ValidationError({"new_points": "The score cannot exceed the question's maximum points."})
+        previous_points = answer.points_awarded
+        AssessmentAnswerOverride.objects.create(
+            answer=answer, previous_points=previous_points, new_points=new_points,
+            reason=serializer.validated_data["reason"], changed_by=request.user,
+        )
+        answer.points_awarded = new_points
+        answer.is_correct = new_points == answer.assessment_question.points
+        answer.save(update_fields=("points_awarded", "is_correct"))
+        attempt.score = attempt.score - previous_points + new_points
+        attempt.save(update_fields=("score",))
+        return Response({"answer_id": answer.pk, "points_awarded": answer.points_awarded, "attempt_score": attempt.score})
 
 
 class AssessmentResultsReleaseView(AssessmentScopeMixin, APIView):
@@ -1214,10 +1318,15 @@ def _grade_attempt(attempt, status):
             assessment_question=question,
             defaults={"selected_option_ids": []},
         )
-        selected_ids = {int(option_id) for option_id in answer.selected_option_ids}
-        answer.is_correct = selected_ids == correct_ids
-        answer.points_awarded = question.points if answer.is_correct else Decimal("0.00")
-        answer.save(update_fields=("is_correct", "points_awarded"))
+        if question.question_type_snapshot == Question.Type.WRITTEN:
+            answer.points_awarded, answer.rubric_results = grade_written_answer(answer.text_answer, question.rubric_snapshot, question.points)
+            answer.automatic_points = answer.points_awarded
+            answer.is_correct = answer.points_awarded == question.points
+        else:
+            selected_ids = {int(option_id) for option_id in answer.selected_option_ids}
+            answer.is_correct = selected_ids == correct_ids
+            answer.points_awarded = question.points if answer.is_correct else Decimal("0.00")
+        answer.save(update_fields=("is_correct", "points_awarded", "automatic_points", "rubric_results"))
         max_score += question.points
         score += answer.points_awarded
     attempt.score = score
@@ -1363,6 +1472,13 @@ class StudentAssessmentAttemptDetailView(APIView):
             raise ValidationError({"selected_option_ids": "Choose only options belonging to the current question."})
         if question.question_type_snapshot == Question.Type.SINGLE and len(selected_option_ids) > 1:
             raise ValidationError({"selected_option_ids": "Select at most one option for this question."})
+        text_answer = request.data.get("text_answer", "")
+        if not isinstance(text_answer, str) or len(text_answer) > 10000:
+            raise ValidationError({"text_answer": "Provide text of at most 10,000 characters."})
+        if question.question_type_snapshot == Question.Type.WRITTEN and selected_option_ids:
+            raise ValidationError({"selected_option_ids": "Written questions do not accept selected options."})
+        if question.question_type_snapshot != Question.Type.WRITTEN and text_answer:
+            raise ValidationError({"text_answer": "This question accepts selected options only."})
         if "assessment_question" in request.data and request.data["assessment_question"] != question.pk:
             raise ValidationError({"assessment_question": "This is not the current question."})
         action = request.data.get("action", "next")
@@ -1371,7 +1487,7 @@ class StudentAssessmentAttemptDetailView(APIView):
         AssessmentAnswer.objects.update_or_create(
             attempt=attempt,
             assessment_question=question,
-            defaults={"selected_option_ids": selected_option_ids},
+            defaults={"selected_option_ids": selected_option_ids, "text_answer": text_answer},
         )
         next_question = AssessmentQuestion.objects.filter(
             assessment=attempt.assessment,
@@ -1413,7 +1529,7 @@ def build_graduation_report(cohort, requirements):
     ).order_by("-attempt_number", "-pk"):
         key = (getattr(attempt, "student_id"), getattr(attempt, "assessment_id"))
         attempts_by_student_assessment.setdefault(key, attempt)
-    branch_timezone = ZoneInfo(cohort.branch.timezone)
+    branch_timezone = ZoneInfo(cohort.schedule_timezone)
     rows = []
     for enrollment in enrollments:
         enrolled_on = timezone.localtime(enrollment.created_at, branch_timezone).date()
@@ -1468,7 +1584,7 @@ def build_graduation_report(cohort, requirements):
             "assessments": assessment_rows, "eligibility": eligibility, "reasons": reasons,
         })
     return {
-        "cohort": {"id": cohort.pk, "name": cohort.name, "branch": cohort.branch.name},
+        "cohort": {"id": cohort.pk, "name": cohort.name, "branch": cohort.branch.name if cohort.branch_id else "Organization-wide"},
         "requirements": {
             "minimum_attendance": float(requirements.minimum_attendance),
             "minimum_assessment_score": float(requirements.minimum_assessment_score),
@@ -1580,7 +1696,7 @@ class CohortCertificateListIssueView(CohortScopeMixin, APIView):
             student=student,
             student_name=student.get_full_name() or student.username,
             cohort_name=cohort.name,
-            branch_name=cohort.branch.name,
+            branch_name=student.branch.name if cohort.is_shared else cohort.branch.name,
             pdf_data=serializer.validated_data["file"].read(),
             issued_by=request.user,
         )
@@ -1609,7 +1725,7 @@ class CertificateDownloadView(APIView):
         user = request.user
         is_owner = user.application_role == User.ApplicationRole.STUDENT and certificate.student.pk == user.pk
         is_admin = user.is_super_admin() or (
-            user.is_branch_admin() and certificate.cohort.branch.pk == user.branch_id
+            user.is_branch_admin() and not certificate.cohort.is_shared and certificate.cohort.branch.pk == user.branch_id
         )
         is_instructor = user.application_role == User.ApplicationRole.INSTRUCTOR and certificate.cohort.instructor_id == user.pk
         if not (is_owner or is_admin or is_instructor):

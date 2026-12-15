@@ -139,6 +139,11 @@ button {
 	right: -280px;
 	width: 600px;
 	height: 600px;
+}
+
+.login-half-circles::before {
+	position: absolute;
+	inset: 0;
 	background: radial-gradient(
 		circle,
 		transparent 0 119px,
@@ -149,6 +154,8 @@ button {
 		rgb(255 206 11 / 88%) 240px 241px,
 		transparent 242px
 	);
+	content: "";
+	animation: login-rings-breathe 7s ease-in-out infinite;
 }
 
 .login-half-circles::after {
@@ -160,6 +167,17 @@ button {
 	background: #ffce0b;
 	content: "";
 	transform: translate(-50%, -50%);
+	animation: login-square-drift 7s ease-in-out infinite;
+}
+
+@keyframes login-rings-breathe {
+	0%, 100% { transform: scale(1); opacity: 1; }
+	50% { transform: scale(1.05); opacity: 0.7; }
+}
+
+@keyframes login-square-drift {
+	0%, 100% { transform: translate(-50%, -50%) rotate(0); }
+	50% { transform: translate(calc(-50% - 34px), calc(-50% - 28px)) rotate(90deg); }
 }
 
 @keyframes audience-copy-enter {
@@ -191,6 +209,11 @@ button {
 }
 
 @media (prefers-reduced-motion: reduce) {
+	.login-half-circles::before,
+	.login-half-circles::after {
+		animation: none;
+	}
+
 	*,
 	*::before,
 	*::after {

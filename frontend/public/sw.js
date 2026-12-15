@@ -1,4 +1,4 @@
-const cacheName = 'membershiphub-offline-v3'
+const cacheName = 'membershiphub-offline-v4'
 
 self.addEventListener('install', (event) => {
   event.waitUntil(caches.open(cacheName).then((cache) => cache.addAll(['/offline.html', '/icon.svg', '/icon-192.png', '/icon-512.png'])))
@@ -16,7 +16,7 @@ self.addEventListener('fetch', (event) => {
 self.addEventListener('push', (event) => {
   let payload
   try { payload = event.data?.json() ?? {} } catch { payload = {} }
-  event.waitUntil(self.registration.showNotification('MembershipHub', {
+  event.waitUntil(self.registration.showNotification('Training Hub', {
     body: payload.body || 'You have a new notification.',
     icon: '/icon-192.png',
     badge: '/icon-192.png',

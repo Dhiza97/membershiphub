@@ -22,7 +22,7 @@ class Command(BaseCommand):
         ).select_related("cohort__branch")
         created_count = 0
         for session in sessions:
-            branch_timezone = ZoneInfo(session.cohort.branch.timezone)
+            branch_timezone = ZoneInfo(session.cohort.schedule_timezone)
             starts_at = datetime.combine(session.date, session.start_time, tzinfo=branch_timezone)
             if not now < starts_at <= deadline:
                 continue
@@ -38,7 +38,7 @@ class Command(BaseCommand):
                     defaults={
                         "cohort": session.cohort,
                         "title": "Upcoming session",
-                        "message": f"{session.title} starts {session.date:%b %d} at {session.start_time:%H:%M} ({session.cohort.branch.timezone}).",
+                        "message": f"{session.title} starts {session.date:%b %d} at {session.start_time:%H:%M} ({session.cohort.schedule_timezone}).",
                     },
                 )
                 if created:

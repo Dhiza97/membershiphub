@@ -74,6 +74,88 @@ test('assessment editing renders a labelled drawer without removing the list', a
     assert.match(markup, /New assessment/)
     assert.match(markup, /No assessments yet/)
     assert.match(markup, /Close drawer/)
+    assert.match(markup, /<option value="QUIZ"/)
+    assert.match(markup, /<option value="EXAM"/)
+    assert.doesNotMatch(markup, /<option value="THEORY"/)
+  } finally {
+    await server.close()
+  }
+})
+
+test('legacy assessment copies send an explicit current assessment type', async () => {
+  let posted
+  globalThis.document = { cookie: 'csrftoken=test-token' }
+  globalThis.fetch = async (path, options) => {
+    if (path === '/api/assessments/2/new-version/' && options.method === 'POST') {
+      posted = JSON.parse(options.body)
+      return json({ id: 3 }, 201)
+    }
+    const responses = {
+      '/api/accounts/me/': { id: 1, username: 'admin', application_role: 'SUPER_ADMIN', branch: null },
+      '/api/accounts/users/': [], '/api/branches/': [], '/api/programs/': [], '/api/assessments/': [], '/api/cohorts/': [],
+    }
+    if (!(path in responses)) throw new Error(`Unexpected request: ${path}`)
+    return json(responses[path])
+  }
+  await api.cloneAssessment(2, 'EXAM')
+  assert.deepEqual(posted, { assessment_type: 'EXAM' })
+})
+
+test('program catalog offers branch admins editing only for their own programs', async () => {
+  const server = await createServer({ server: { middlewareMode: true }, appType: 'custom' })
+  try {
+    const { ProgramManager } = await server.ssrLoadModule('/src/pages/ProgramScreens.jsx')
+    const markup = renderToStaticMarkup(createElement(ProgramManager, {
+      programs: [
+        { id: 1, name: 'Membership Training', branch: null, is_active: true },
+        { id: 2, name: 'Workers Training', branch: 3, branch_name: 'Central', is_active: true },
+      ],
+      branches: [{ id: 3, name: 'Central', is_active: true }],
+      currentUser: { application_role: 'BRANCH_ADMIN', branch: 3 },
+    }))
+    assert.match(markup, /Membership Training/)
+    assert.match(markup, /Edit Workers Training/)
+    assert.doesNotMatch(markup, /Edit Membership Training/)
+  } finally {
+    await server.close()
+  }
+})
+
+test('cohort setup offers global and matching branch programs', async () => {
+  const server = await createServer({ server: { middlewareMode: true }, appType: 'custom' })
+  try {
+    const { CohortWizard } = await server.ssrLoadModule('/src/pages/CohortScreens.jsx')
+    const markup = renderToStaticMarkup(createElement(CohortWizard, {
+      programs: [
+        { id: 1, name: 'Membership Training', branch: null, is_active: true },
+        { id: 2, name: 'Workers Training', branch: 3, is_active: true },
+        { id: 3, name: 'Other Branch Training', branch: 4, is_active: true },
+      ],
+      branches: [{ id: 3, name: 'Central', is_active: true }], users: [],
+      user: { application_role: 'BRANCH_ADMIN', branch: 3 },
+    }))
+    assert.match(markup, /Membership Training/)
+    assert.match(markup, /Workers Training/)
+    assert.doesNotMatch(markup, /Other Branch Training/)
+  } finally {
+    await server.close()
+  }
+})
+
+test('only super admins can choose multi-branch scope for a global program', async () => {
+  const server = await createServer({ server: { middlewareMode: true }, appType: 'custom' })
+  try {
+    const { CohortWizard } = await server.ssrLoadModule('/src/pages/CohortScreens.jsx')
+    const sharedProps = {
+      programs: [{ id: 1, name: 'Membership Training', branch: null, is_active: true }],
+      branches: [{ id: 3, name: 'Central', timezone: 'Africa/Accra', is_active: true }],
+      users: [],
+    }
+    const central = renderToStaticMarkup(createElement(CohortWizard, { ...sharedProps, user: { application_role: 'SUPER_ADMIN' } }))
+    const branch = renderToStaticMarkup(createElement(CohortWizard, { ...sharedProps, user: { application_role: 'BRANCH_ADMIN', branch: 3 } }))
+    assert.match(central, /Multiple branches/)
+    assert.ok(central.indexOf('Cohort scope') < central.indexOf('Program'))
+    assert.doesNotMatch(branch, /Multiple branches/)
   } finally {
     await server.close()
   }
@@ -145,7 +227,7 @@ test('session creation omits an unset status and refreshes server data', async (
     }
     const responses = {
       '/api/accounts/me/': { id: 1, username: 'admin', application_role: 'SUPER_ADMIN', branch: null },
-      '/api/accounts/users/': [], '/api/branches/': [], '/api/curricula/': [], '/api/assessments/': [],
+      '/api/accounts/users/': [], '/api/branches/': [], '/api/programs/': [], '/api/curricula/': [], '/api/assessments/': [],
       '/api/cohorts/': [{ id: 1, branch: 1, students: [] }],
       '/api/cohorts/1/sessions/': [], '/api/cohorts/1/graduation-requirements/': null,
       '/api/cohorts/1/results/': { cohort: { id: 1 }, requirements: null },
@@ -158,6 +240,101 @@ test('session creation omits an unset status and refreshes server data', async (
   const result = await api.saveSession({ cohort: 1, title: 'Meeting', status: null })
   assert.equal('status' in posted, false)
   assert.equal(result.attendanceReports[0].cohort.id, 1)
+})
+
+test('program creation and cohort assignment send the selected ownership and program', async () => {
+  const writes = []
+  globalThis.document = { cookie: 'csrftoken=test-token' }
+  globalThis.fetch = async (path, options) => {
+    if (options.method === 'POST') {
+      writes.push({ path, body: JSON.parse(options.body), csrf: options.headers['X-CSRFToken'] })
+      return json(path === '/api/cohorts/' ? { id: 21, status: 'DRAFT' } : { id: 13 }, 201)
+    }
+    const responses = {
+      '/api/accounts/me/': { id: 1, username: 'admin', application_role: 'SUPER_ADMIN', branch: null },
+      '/api/accounts/users/': [], '/api/branches/': [], '/api/programs/': [],
+      '/api/assessments/': [], '/api/cohorts/': [],
+    }
+    if (!(path in responses)) throw new Error(`Unexpected request: ${path}`)
+    return json(responses[path])
+  }
+  await api.saveProgram({ name: 'Workers Training', branch: null })
+  await api.saveCohort({ name: 'Workers cohort', branch: 3, program: 13, students: [] })
+  assert.deepEqual(writes[0], { path: '/api/programs/', body: { name: 'Workers Training', branch: null }, csrf: 'test-token' })
+  assert.equal(writes[1].path, '/api/cohorts/')
+  assert.equal(writes[1].body.program, 13)
+  assert.equal(writes[1].body.branch, 3)
+})
+
+test('cohort creation sends shared branch details only for shared cohorts', async () => {
+  const writes = []
+  globalThis.document = { cookie: 'csrftoken=test-token' }
+  globalThis.fetch = async (path, options) => {
+    if (path === '/api/cohorts/' && options.method === 'POST') {
+      writes.push(JSON.parse(options.body))
+      return json({ id: 21, status: 'DRAFT' }, 201)
+    }
+    const responses = {
+      '/api/accounts/me/': { id: 1, username: 'admin', application_role: 'SUPER_ADMIN', branch: null },
+      '/api/accounts/users/': [], '/api/branches/': [], '/api/programs/': [], '/api/assessments/': [], '/api/cohorts/': [],
+    }
+    if (!(path in responses)) throw new Error(`Unexpected request: ${path}`)
+    return json(responses[path])
+  }
+  await api.saveCohort({ name: 'Local', branch: 3, is_shared: false, participating_branches: [], timezone: '', students: [] })
+  await api.saveCohort({ name: 'Shared', branch: 3, is_shared: true, participating_branches: [3, 4], timezone: 'Africa/Accra', students: [] })
+  assert.equal('timezone' in writes[0], false)
+  assert.equal('participating_branches' in writes[0], false)
+  assert.equal(writes[1].is_shared, true)
+  assert.equal('branch' in writes[1], false)
+  assert.deepEqual(writes[1].participating_branches, [3, 4])
+  assert.equal(writes[1].timezone, 'Africa/Accra')
+})
+
+test('assigned instructors load and create questions in the shared cohort bank', async () => {
+  const calls = []
+  globalThis.document = { cookie: 'csrftoken=test-token' }
+  globalThis.fetch = async (path, options) => {
+    calls.push({ path, method: options.method, body: options.body })
+    if (path === '/api/question-bank/questions/?cohort=9' && options.method === 'POST') return json({ id: 8 }, 201)
+    const responses = {
+      '/api/accounts/me/': { id: 7, username: 'instructor', application_role: 'INSTRUCTOR', branch: { id: 3, name: 'Central' } },
+      '/api/accounts/users/': [], '/api/assessments/': [],
+      '/api/cohorts/': [{ id: 9, branch: null, is_shared: true, instructor: 7, students: [] }],
+      '/api/question-bank/questions/?branch=3': [], '/api/question-bank/questions/?cohort=9': [{ id: 8, cohort: 9, branch: null }],
+      '/api/cohorts/9/sessions/': [], '/api/cohorts/9/graduation-requirements/': null,
+      '/api/cohorts/9/results/': { cohort: { id: 9 }, requirements: null },
+      '/api/cohorts/9/results/history/': [], '/api/cohorts/9/certificates/': [],
+      '/api/cohorts/9/attendance-report/': { cohort: { id: 9 }, students: [] },
+    }
+    if (!(path in responses)) throw new Error(`Unexpected request: ${path}`)
+    return json(responses[path])
+  }
+  const result = await api.saveQuestion({ prompt: 'Question', cohort: 9, branch: null })
+  const posted = calls.find((call) => call.method === 'POST')
+  assert.equal(posted.path, '/api/question-bank/questions/?cohort=9')
+  assert.equal('cohort' in JSON.parse(posted.body), false)
+  assert.equal(result.questions[0].cohort, 9)
+})
+
+test('written answers and score overrides use the appropriate API payloads', async () => {
+  const writes = []
+  let role = 'STUDENT'
+  globalThis.document = { cookie: 'csrftoken=test-token' }
+  globalThis.fetch = async (path, options) => {
+    if (options.method === 'POST') {
+      writes.push({ path, body: JSON.parse(options.body), csrf: options.headers['X-CSRFToken'] })
+      return json({})
+    }
+    if (path === '/api/accounts/me/') return json({ id: 1, username: 'person', application_role: role, branch: null })
+    if (['/api/student/assessments/', '/api/student/certificates/', '/api/student/assignments/', '/api/student/sessions/', '/api/cohorts/', '/api/assessments/', '/api/accounts/users/', '/api/branches/', '/api/programs/'].includes(path)) return json([])
+    throw new Error(`Unexpected request: ${path}`)
+  }
+  await api.answerAssessment(4, 8, 'My written response', 'save')
+  role = 'SUPER_ADMIN'
+  await api.overrideAssessmentAnswer(2, 4, 6, { new_points: '3.50', reason: 'Reviewed' })
+  assert.deepEqual(writes[0], { path: '/api/student/attempts/4/', body: { assessment_question: 8, text_answer: 'My written response', action: 'save' }, csrf: 'test-token' })
+  assert.deepEqual(writes[1], { path: '/api/assessments/2/attempts/4/answers/6/override/', body: { new_points: '3.50', reason: 'Reviewed' }, csrf: 'test-token' })
 })
 
 test('password changes use the authenticated CSRF-protected endpoint', async () => {
@@ -206,7 +383,7 @@ test('service worker shows generic push content and does not cache API requests'
   let pending
   handlers.push({ data: { json: () => ({ body: 'You have a new notification.' }) }, waitUntil(promise) { pending = promise } })
   await pending
-  assert.equal(shown.title, 'MembershipHub')
+  assert.equal(shown.title, 'Training Hub')
   assert.equal(shown.body, 'You have a new notification.')
   assert.equal(shown.data.url, '/?notifications=1')
 })

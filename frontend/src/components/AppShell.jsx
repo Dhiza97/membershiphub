@@ -49,7 +49,7 @@ export function AppShell({
 	const workspace = isSuperAdmin ? 'Organization' : currentBranch?.name ?? 'Branch unassigned'
 	const isActive = (item) => view === item.id || (view.startsWith('cohort-') && item.id === 'cohorts')
 	const navGroups = [
-		{ label: 'Workspace', ids: ['dashboard', 'cohorts'] },
+		{ label: 'Workspace', ids: ['dashboard', 'programs', 'cohorts'] },
 		{ label: 'Learning', ids: ['assessments', 'results', 'certificates'] },
 		{ label: 'Administration', ids: ['users', 'branches', 'branch-info', 'security'] },
 		{ label: 'Updates', ids: ['notifications'] },
@@ -62,7 +62,7 @@ export function AppShell({
 				<aside data-collapsed={collapsed} className="hidden min-w-0 overflow-x-hidden border-r border-[#242124] bg-[#0c0b0c] text-white lg:sticky lg:top-0 lg:flex lg:h-screen lg:flex-col lg:self-start lg:overflow-y-auto">
 					<div className="flex min-h-17 items-center border-b border-[#262426] px-4">
 						<BrandMark />
-						<div className="sidebar-label min-w-0" aria-hidden={collapsed}><span className="block truncate text-sm font-semibold">MembershipHub</span><span className="mt-0.5 block text-[10px] uppercase text-[#b8b4b8]">Membership classes</span></div>
+						<div className="sidebar-label min-w-0" aria-hidden={collapsed}><span className="block truncate text-sm font-semibold">Training Hub</span><span className="mt-0.5 block text-[10px] uppercase text-[#b8b4b8]">Church training</span></div>
 					</div>
 					<nav aria-label="Main navigation" className="flex-1 py-3">
 						{navGroups.map((group) => {
@@ -84,7 +84,7 @@ export function AppShell({
 				<div className="min-w-0">
 					<header className="sticky top-0 z-20 border-b border-hub-line bg-white">
 						<div className="flex min-h-14 items-center justify-between gap-4 px-4 sm:px-6 lg:px-8">
-							<div className="flex min-w-0 items-center gap-2 lg:hidden"><BrandMark /><span className="truncate text-xs font-bold">MembershipHub</span></div>
+							<div className="flex min-w-0 items-center gap-2 lg:hidden"><BrandMark /><span className="truncate text-xs font-bold">Training Hub</span></div>
 							<div className="hidden min-w-0 lg:block"><span className="block truncate text-[10px] font-bold uppercase text-hub-purple">{workspace}</span><span className="block truncate text-sm font-semibold text-hub-ink">{pageTitle}</span></div>
 							<div className="ml-auto flex items-center gap-2 sm:gap-4">
 								{notificationsAvailable && <button type="button" onClick={() => onNavigate('notifications')} aria-label={unreadCount ? `Notifications, ${unreadCount} unread` : 'Notifications'} title="Notifications" className="relative grid size-10 place-items-center text-hub-muted hover:text-hub-ink"><Bell size={18} aria-hidden="true" />{unreadCount > 0 && <span className="absolute right-1 top-1 size-2 rounded-full bg-hub-purple" />}</button>}

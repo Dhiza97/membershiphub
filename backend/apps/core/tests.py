@@ -1,6 +1,7 @@
 from datetime import date, datetime, time, timedelta
 from decimal import Decimal
 from io import StringIO
+from importlib import import_module
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
@@ -10,34 +11,338 @@ from unittest.mock import patch
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.core.management import call_command, CommandError
-from django.db import IntegrityError, transaction
-from django.test import Client, TestCase, override_settings
+from django.db import IntegrityError, connection, transaction
+from django.db.migrations.executor import MigrationExecutor
+from django.test import Client, SimpleTestCase, TestCase, TransactionTestCase, override_settings
 from django.utils import timezone
 from rest_framework.test import APITestCase
 from pywebpush import WebPushException
 
 from apps.accounts.models import User
+from .grading import grade_written_answer
 
 from .models import (
     Certificate,
     Assessment,
     AssessmentAttempt,
     AssessmentAnswer,
+    AssessmentAnswerOverride,
     AssessmentQuestion,
     Question,
     QuestionBank,
     QuestionOption,
     Branch,
     Cohort,
+    Program,
     Curriculum,
     CurriculumTopic,
     CurriculumVersion,
     Enrollment,
+    Notification,
     PushSubscription,
     Session,
     Attendance,
     GraduationRequirements,
 )
+
+
+class WrittenGradingTests(SimpleTestCase):
+    def test_weighted_phrases_are_normalized_and_awarded_once(self):
+        rubric = [{"phrase": "Serve others", "weight": "2"}, {"phrase": "Faith", "weight": "1"}]
+        score, results = grade_written_answer("We SERVE   OTHERS and serve others faithfully.", rubric, Decimal("9"))
+        self.assertEqual(score, Decimal("6.00"))
+        self.assertEqual([item["matched"] for item in results], [True, False])
+
+    def test_unicode_normalization_and_empty_answer(self):
+        rubric = [{"phrase": "café", "weight": "1"}, {"phrase": "care", "weight": "1"}]
+        self.assertEqual(grade_written_answer("CAFE\u0301 and care", rubric, Decimal("3"))[0], Decimal("3.00"))
+        self.assertEqual(grade_written_answer("", rubric, Decimal("3"))[0], Decimal("0.00"))
+
+
+class CertificateBrandingTests(SimpleTestCase):
+    @patch("apps.core.certificates.canvas.Canvas")
+    def test_generated_certificate_uses_training_hub_brand(self, canvas_class):
+        from .certificates import render_certificate_pdf
+
+        certificate = SimpleNamespace(
+            certificate_number="TEST-1", student_name="Student", cohort_name="Cohort",
+            branch_name="Branch", issued_at=date(2026, 12, 14), verification_code="reference",
+        )
+        render_certificate_pdf(certificate, "https://example.test/verify")
+        canvas = canvas_class.return_value
+        canvas.setAuthor.assert_called_once_with("Training Hub")
+        self.assertTrue(any(call.args[-1] == "TRAINING HUB" for call in canvas.drawCentredString.call_args_list))
+
+
+class ProgramModelTests(TestCase):
+    def test_program_ownership_and_cohort_scope(self):
+        branch = Branch.objects.create(name="Program branch")
+        other_branch = Branch.objects.create(name="Other program branch")
+        global_program = Program.objects.create(name="Global Training")
+        branch_program = Program.objects.create(name="Workers Training", branch=branch)
+        Cohort.objects.create(name="Global cohort", branch=other_branch, program=global_program)
+        Cohort.objects.create(name="Branch cohort", branch=branch, program=branch_program)
+        with self.assertRaises(DjangoValidationError):
+            Cohort.objects.create(name="Wrong branch", branch=other_branch, program=branch_program)
+        branch_program.branch = other_branch
+        with self.assertRaises(DjangoValidationError):
+            branch_program.save()
+
+    def test_program_names_are_unique_within_scope(self):
+        branch = Branch.objects.create(name="Name branch")
+        other_branch = Branch.objects.create(name="Other name branch")
+        Program.objects.create(name="Workers", branch=branch)
+        Program.objects.create(name="Workers", branch=other_branch)
+        Program.objects.create(name="Workers")
+        with self.assertRaises(DjangoValidationError):
+            Program.objects.create(name="workers", branch=branch)
+        with self.assertRaises(DjangoValidationError):
+            Program.objects.create(name="workers")
+
+
+class ProgramMigrationTests(TransactionTestCase):
+    def test_existing_cohorts_are_backfilled_without_changing_history(self):
+        executor = MigrationExecutor(connection)
+        previous = [("core", "0014_notificationpreferences_pushsubscription_and_more")]
+        current = [("core", "0020_theory_question_label")]
+        executor.migrate(previous)
+        self.addCleanup(lambda: MigrationExecutor(connection).migrate(current))
+        old_apps = executor.loader.project_state(previous).apps
+        branch = old_apps.get_model("core", "Branch").objects.create(name="Existing branch")
+        cohort = old_apps.get_model("core", "Cohort").objects.create(
+            branch_id=branch.pk, name="Existing cohort", curriculum_snapshot={"title": "Historic"},
+        )
+        session = old_apps.get_model("core", "Session").objects.create(
+            cohort_id=cohort.pk, title="Existing session", date=date(2026, 12, 14),
+            start_time=time(10), end_time=time(11),
+        )
+        executor = MigrationExecutor(connection)
+        executor.migrate(current)
+        new_apps = executor.loader.project_state(current).apps
+        migrated = new_apps.get_model("core", "Cohort").objects.get(pk=cohort.pk)
+        self.assertEqual(migrated.program.name, "Membership Training")
+        self.assertIsNone(migrated.program.branch_id)
+        self.assertEqual(migrated.curriculum_snapshot, {"title": "Historic"})
+        self.assertTrue(new_apps.get_model("core", "Session").objects.filter(pk=session.pk, cohort_id=cohort.pk).exists())
+        migration = import_module("apps.core.migrations.0015_program_cohort_program")
+        migration.assign_membership_program(new_apps, SimpleNamespace(connection=connection))
+        self.assertEqual(new_apps.get_model("core", "Program").objects.filter(name="Membership Training", branch__isnull=True).count(), 1)
+
+
+class SharedCohortMigrationTests(TransactionTestCase):
+    def test_existing_shared_assessments_keep_their_branch_and_questions(self):
+        previous = [("core", "0016_shared_cohort")]
+        current = [("core", "0020_theory_question_label")]
+        executor = MigrationExecutor(connection)
+        executor.migrate(previous)
+        self.addCleanup(lambda: MigrationExecutor(connection).migrate(current))
+        old_apps = executor.loader.project_state(previous).apps
+        branch = old_apps.get_model("core", "Branch").objects.create(name="Existing shared branch")
+        program = old_apps.get_model("core", "Program").objects.create(name="Existing shared program")
+        cohort = old_apps.get_model("core", "Cohort").objects.create(branch_id=branch.pk, program_id=program.pk, name="Existing shared cohort", is_shared=True, timezone="UTC")
+        bank = old_apps.get_model("core", "QuestionBank").objects.create(branch_id=branch.pk)
+        question = old_apps.get_model("core", "Question").objects.create(bank_id=bank.pk, prompt="Historical question")
+        assessment = old_apps.get_model("core", "Assessment").objects.create(branch_id=branch.pk, cohort_id=cohort.pk, title="Historical exam", duration_seconds=60)
+        old_apps.get_model("core", "AssessmentQuestion").objects.create(assessment_id=assessment.pk, question_id=question.pk)
+        executor = MigrationExecutor(connection)
+        executor.migrate(current)
+        new_apps = executor.loader.project_state(current).apps
+        self.assertEqual(new_apps.get_model("core", "Cohort").objects.get(pk=cohort.pk).branch_id, branch.pk)
+        self.assertEqual(new_apps.get_model("core", "Assessment").objects.get(pk=assessment.pk).branch_id, branch.pk)
+        self.assertEqual(new_apps.get_model("core", "QuestionBank").objects.get(pk=bank.pk).branch_id, branch.pk)
+        self.assertTrue(new_apps.get_model("core", "AssessmentQuestion").objects.filter(assessment_id=assessment.pk, question_id=question.pk).exists())
+
+
+class ProgramAPITests(APITestCase):
+    def setUp(self):
+        self.branch = Branch.objects.create(name="Training branch")
+        self.other_branch = Branch.objects.create(name="Other training branch")
+        self.admin = User.objects.create_user(username="program-admin", application_role=User.ApplicationRole.BRANCH_ADMIN, branch=self.branch)
+        self.super_admin = User.objects.create_user(username="program-super", application_role=User.ApplicationRole.SUPER_ADMIN)
+        self.instructor = User.objects.create_user(username="program-instructor", application_role=User.ApplicationRole.INSTRUCTOR, branch=self.branch)
+        self.global_program = Program.objects.create(name="Global Leadership")
+        self.other_program = Program.objects.create(name="Other Leadership", branch=self.other_branch)
+
+    def test_branch_admin_can_create_only_own_branch_programs(self):
+        self.client.force_login(self.admin)
+        response = self.client.post("/api/programs/", {"name": "Workers Training"}, format="json")
+        self.assertEqual(response.status_code, 201, response.json())
+        self.assertEqual(response.json()["branch"], self.branch.pk)
+        self.assertEqual(self.client.post("/api/programs/", {"name": "Global", "branch": None}, format="json").status_code, 400)
+        self.assertEqual(self.client.post("/api/programs/", {"name": "Other", "branch": self.other_branch.pk}, format="json").status_code, 400)
+        ids = {item["id"] for item in self.client.get("/api/programs/").json()}
+        self.assertIn(self.global_program.pk, ids)
+        self.assertIn(response.json()["id"], ids)
+        self.assertNotIn(self.other_program.pk, ids)
+        self.assertEqual(self.client.patch(f"/api/programs/{self.other_program.pk}/", {"name": "Changed"}, format="json").status_code, 404)
+        self.assertEqual(self.client.patch(f"/api/programs/{self.global_program.pk}/", {"name": "Changed"}, format="json").status_code, 403)
+
+    def test_super_admin_can_manage_global_programs_instructor_cannot(self):
+        self.client.force_login(self.super_admin)
+        response = self.client.post("/api/programs/", {"name": "Deacons Training", "branch": None}, format="json")
+        self.assertEqual(response.status_code, 201, response.json())
+        self.assertIsNone(response.json()["branch"])
+        self.client.force_login(self.instructor)
+        self.assertEqual(self.client.get("/api/programs/").status_code, 403)
+        self.assertEqual(self.client.post("/api/programs/", {"name": "Denied"}, format="json").status_code, 403)
+
+    def test_cohort_program_assignment_respects_scope(self):
+        self.client.force_login(self.admin)
+        response = self.client.post("/api/cohorts/", {"name": "Global program cohort", "program": self.global_program.pk}, format="json")
+        self.assertEqual(response.status_code, 201, response.json())
+        self.assertEqual(response.json()["program"], self.global_program.pk)
+        response = self.client.post("/api/cohorts/", {"name": "Forbidden program cohort", "program": self.other_program.pk}, format="json")
+        self.assertEqual(response.status_code, 400)
+
+    def test_existing_cohort_program_is_locked_after_draft(self):
+        cohort = Cohort.objects.create(name="Historic program cohort", branch=self.branch, program=self.global_program)
+        Cohort.objects.filter(pk=cohort.pk).update(status=Cohort.Status.ACTIVE)
+        branch_program = Program.objects.create(name="Local training", branch=self.branch)
+        self.client.force_login(self.admin)
+        response = self.client.patch(f"/api/cohorts/{cohort.pk}/", {"program": branch_program.pk}, format="json")
+        self.assertEqual(response.status_code, 400)
+        cohort.refresh_from_db()
+        self.assertEqual(cohort.program_id, self.global_program.pk)
+        cohort.program = branch_program
+        with self.assertRaises(DjangoValidationError):
+            cohort.save()
+
+    def test_program_names_and_ownership_cannot_be_changed_to_conflicting_values(self):
+        self.client.force_login(self.super_admin)
+        other = Program.objects.create(name="Other central program")
+        duplicate = self.client.post("/api/programs/", {"name": "global leadership", "branch": None}, format="json")
+        self.assertEqual(duplicate.status_code, 400)
+        moved = self.client.patch(f"/api/programs/{other.pk}/", {"branch": self.branch.pk}, format="json")
+        self.assertEqual(moved.status_code, 400)
+
+
+class WrittenAssessmentAPITests(APITestCase):
+    def setUp(self):
+        self.branch = Branch.objects.create(name="Written assessment branch")
+        self.instructor = User.objects.create_user(username="written-instructor", application_role=User.ApplicationRole.INSTRUCTOR, branch=self.branch)
+        self.student = User.objects.create_user(username="written-student", branch=self.branch)
+        self.cohort = Cohort.objects.create(branch=self.branch, name="Written cohort", instructor=self.instructor)
+        Enrollment.objects.create(cohort=self.cohort, student=self.student)
+
+    def create_published_written_assessment(self):
+        self.client.force_login(self.instructor)
+        question = self.client.post("/api/question-bank/questions/", {
+            "prompt": "What matters?", "question_type": "WRITTEN",
+            "rubric": [{"phrase": "serve others", "weight": "2"}, {"phrase": "faith", "weight": "1"}],
+        }, format="json")
+        self.assertEqual(question.status_code, 201, question.json())
+        assessment = self.client.post("/api/assessments/", {
+            "title": "Written assessment", "assessment_type": "QUIZ", "cohort": self.cohort.pk,
+            "duration_seconds": 300, "questions": [{"question": question.json()["id"], "points": "9.00"}],
+        }, format="json")
+        self.assertEqual(assessment.status_code, 201, assessment.json())
+        self.assertEqual(self.client.post(f"/api/assessments/{assessment.json()['id']}/publish/").status_code, 200)
+        return question.json()["id"], assessment.json()["id"]
+
+    def test_written_answer_is_scored_from_snapshot_and_override_is_audited(self):
+        question_id, assessment_id = self.create_published_written_assessment()
+        changed = self.client.patch(f"/api/question-bank/questions/{question_id}/", {
+            "rubric": [{"phrase": "different", "weight": "1"}],
+        }, format="json")
+        self.assertEqual(changed.status_code, 200, changed.json())
+        self.client.force_login(self.student)
+        started = self.client.post(f"/api/student/assessments/{assessment_id}/attempts/")
+        self.assertEqual(started.status_code, 201, started.json())
+        self.assertEqual(started.json()["question"]["question_type_snapshot"], "WRITTEN")
+        self.assertNotIn("rubric", started.json()["question"])
+        attempt_id = started.json()["id"]
+        submitted = self.client.post(f"/api/student/attempts/{attempt_id}/", {
+            "assessment_question": started.json()["question"]["id"], "text_answer": "We SERVE   OTHERS faithfully.", "action": "submit",
+        }, format="json")
+        self.assertEqual(submitted.status_code, 200, submitted.json())
+        self.assertIsNone(submitted.json()["score"])
+        self.assertEqual(submitted.json()["answers"][0]["text_answer"], "We SERVE   OTHERS faithfully.")
+        self.assertNotIn("rubric_results", submitted.json()["answers"][0])
+        self.client.force_login(self.instructor)
+        reviewed = self.client.get(f"/api/assessments/{assessment_id}/attempts/").json()[0]
+        answer = reviewed["answers"][0]
+        self.assertEqual(Decimal(str(reviewed["score"])), Decimal("6.00"))
+        self.assertEqual([item["matched"] for item in answer["rubric_results"]], [True, False])
+        path = f"/api/assessments/{assessment_id}/attempts/{attempt_id}/answers/{answer['id']}/override/"
+        self.assertEqual(self.client.post(path, {"new_points": "10", "reason": "Too high"}, format="json").status_code, 400)
+        override = self.client.post(path, {"new_points": "7.50", "reason": "Equivalent wording"}, format="json")
+        self.assertEqual(override.status_code, 200, override.json())
+        self.assertEqual(Decimal(str(override.json()["attempt_score"])), Decimal("7.50"))
+        self.assertEqual(AssessmentAnswerOverride.objects.get().reason, "Equivalent wording")
+        audited = self.client.get(f"/api/assessments/{assessment_id}/attempts/").json()[0]["answers"][0]
+        self.assertEqual(Decimal(str(audited["automatic_points"])), Decimal("6.00"))
+        self.assertEqual(audited["overrides"][0]["reason"], "Equivalent wording")
+        self.assertEqual(audited["overrides"][0]["changed_by"], self.instructor.username)
+        other_branch = Branch.objects.create(name="Another written branch")
+        other_admin = User.objects.create_user(username="written-other-admin", application_role=User.ApplicationRole.BRANCH_ADMIN, branch=other_branch)
+        self.client.force_login(other_admin)
+        self.assertEqual(self.client.post(path, {"new_points": "9", "reason": "Denied"}, format="json").status_code, 404)
+        self.client.force_login(self.student)
+        self.assertEqual(self.client.post(path, {"new_points": "9", "reason": "Denied"}, format="json").status_code, 403)
+        self.client.force_login(self.instructor)
+        self.assertEqual(self.client.post(f"/api/assessments/{assessment_id}/release-results/").status_code, 200)
+        self.client.force_login(self.student)
+        released = self.client.get(f"/api/student/attempts/{attempt_id}/").json()
+        self.assertEqual(Decimal(released["score"]), Decimal("7.50"))
+        self.client.force_login(self.instructor)
+        corrected = self.client.post(path, {"new_points": "8.00", "reason": "Correction after release"}, format="json")
+        self.assertEqual(corrected.status_code, 200, corrected.json())
+        self.assertEqual(AssessmentAnswerOverride.objects.count(), 2)
+        self.client.force_login(self.student)
+        self.assertEqual(Decimal(self.client.get(f"/api/student/attempts/{attempt_id}/").json()["score"]), Decimal("8.00"))
+
+    def test_written_rubric_is_required_and_phrases_must_be_unique(self):
+        self.client.force_login(self.instructor)
+        for rubric in ([], [{"phrase": "FAITH", "weight": "1"}, {"phrase": "faith", "weight": "2"}]):
+            response = self.client.post("/api/question-bank/questions/", {
+                "prompt": "Explain", "question_type": "WRITTEN", "rubric": rubric,
+            }, format="json")
+            self.assertEqual(response.status_code, 400)
+
+    def test_theory_question_is_available_in_quizzes_and_examinations(self):
+        question_id, _ = self.create_published_written_assessment()
+        self.assertEqual(Question.Type.WRITTEN.label, "Theory (written answer)")
+        examination = self.client.post("/api/assessments/", {
+            "title": "Examination with theory", "assessment_type": "EXAM", "cohort": self.cohort.pk,
+            "duration_seconds": 300, "questions": [{"question": question_id}],
+        }, format="json")
+        self.assertEqual(examination.status_code, 201, examination.json())
+        self.assertEqual(self.client.post(f"/api/assessments/{examination.json()['id']}/publish/").status_code, 200)
+
+    def test_saved_written_answer_is_scored_on_timeout(self):
+        _, assessment_id = self.create_published_written_assessment()
+        self.client.force_login(self.student)
+        started = self.client.post(f"/api/student/assessments/{assessment_id}/attempts/").json()
+        attempt_id = started["id"]
+        saved = self.client.post(f"/api/student/attempts/{attempt_id}/", {"text_answer": "faith", "action": "save"}, format="json")
+        self.assertEqual(saved.status_code, 200, saved.json())
+        AssessmentAttempt.objects.filter(pk=attempt_id).update(deadline_at=timezone.now() - timedelta(seconds=1))
+        response = self.client.get(f"/api/student/attempts/{attempt_id}/")
+        self.assertEqual(response.json()["status"], "TIMED_OUT")
+        self.assertEqual(AssessmentAttempt.objects.get(pk=attempt_id).score, Decimal("3.00"))
+
+    def test_override_updates_live_results_without_rewriting_finalized_history(self):
+        _, assessment_id = self.create_published_written_assessment()
+        self.client.force_login(self.student)
+        attempt = self.client.post(f"/api/student/assessments/{assessment_id}/attempts/").json()
+        self.client.post(f"/api/student/attempts/{attempt['id']}/", {"text_answer": "faith", "action": "submit"}, format="json")
+        self.client.force_login(self.instructor)
+        answer = self.client.get(f"/api/assessments/{assessment_id}/attempts/").json()[0]["answers"][0]
+        admin = User.objects.create_user(username="written-admin", application_role=User.ApplicationRole.BRANCH_ADMIN, branch=self.branch)
+        self.client.force_login(admin)
+        requirements = self.client.put(f"/api/cohorts/{self.cohort.pk}/graduation-requirements/", {
+            "minimum_attendance": 0, "minimum_assessment_score": 0, "required_assessments": [assessment_id],
+        }, format="json")
+        self.assertEqual(requirements.status_code, 200, requirements.json())
+        finalized = self.client.post(f"/api/cohorts/{self.cohort.pk}/results/finalize/")
+        self.assertEqual(finalized.status_code, 201, finalized.json())
+        previous_average = finalized.json()["report"]["students"][0]["assessment_average"]
+        path = f"/api/assessments/{assessment_id}/attempts/{attempt['id']}/answers/{answer['id']}/override/"
+        self.assertEqual(self.client.post(path, {"new_points": "9", "reason": "Corrected"}, format="json").status_code, 200)
+        live = self.client.get(f"/api/cohorts/{self.cohort.pk}/results/").json()
+        history = self.client.get(f"/api/cohorts/{self.cohort.pk}/results/history/").json()
+        self.assertEqual(live["students"][0]["assessment_average"], 100.0)
+        self.assertEqual(history[0]["report"]["students"][0]["assessment_average"], previous_average)
 
 
 class AssessmentAPITests(APITestCase):
@@ -259,7 +564,7 @@ class AssessmentAPITests(APITestCase):
         self.assertEqual(response.json()["score"], "0.00")
         self.assertEqual(Assessment.objects.get(pk=assessment_id).status, Assessment.Status.PUBLISHED)
 
-    def test_theory_assessment_type_is_supported(self):
+    def test_theory_is_not_a_new_assessment_type(self):
         self.client.force_login(self.instructor)
 
         response = self.client.post("/api/assessments/", {
@@ -269,8 +574,31 @@ class AssessmentAPITests(APITestCase):
             "duration_seconds": 600,
         }, format="json")
 
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("assessment_type", response.json())
+
+    def test_legacy_theory_assessment_remains_readable_and_new_version_requires_type(self):
+        assessment = self.published_assessment()
+        Assessment.objects.filter(pk=assessment.pk).update(assessment_type="THEORY")
+        self.client.force_login(self.instructor)
+        self.assertEqual(self.client.get(f"/api/assessments/{assessment.pk}/").json()["assessment_type"], "THEORY")
+        path = f"/api/assessments/{assessment.pk}/new-version/"
+        self.assertEqual(self.client.post(path, {}, format="json").status_code, 400)
+        response = self.client.post(path, {"assessment_type": "EXAM"}, format="json")
         self.assertEqual(response.status_code, 201, response.json())
-        self.assertEqual(response.json()["assessment_type"], "THEORY")
+        self.assertEqual(response.json()["assessment_type"], "EXAM")
+        self.assertEqual(len(response.json()["question_details"]), 1)
+        assessment.refresh_from_db()
+        self.assertEqual(assessment.assessment_type, "THEORY")
+
+    def test_legacy_draft_needs_a_current_type_before_publication(self):
+        assessment = self.published_assessment()
+        Assessment.objects.filter(pk=assessment.pk).update(assessment_type="THEORY", status="DRAFT", published_at=None)
+        self.client.force_login(self.instructor)
+        self.assertEqual(self.client.post(f"/api/assessments/{assessment.pk}/publish/").status_code, 400)
+        changed = self.client.patch(f"/api/assessments/{assessment.pk}/", {"assessment_type": "QUIZ"}, format="json")
+        self.assertEqual(changed.status_code, 200, changed.json())
+        self.assertEqual(self.client.post(f"/api/assessments/{assessment.pk}/publish/").status_code, 200)
 
 
 class CertificateAPITests(APITestCase):
@@ -584,6 +912,167 @@ class BranchModelTests(TestCase):
         )
 
 
+class SharedCohortAPITests(APITestCase):
+    def setUp(self):
+        self.host = Branch.objects.create(name="Shared host", timezone="Africa/Accra")
+        self.other = Branch.objects.create(name="Shared participant")
+        self.outside = Branch.objects.create(name="Outside branch")
+        self.program = Program.objects.create(name="Global course")
+        self.local_program = Program.objects.create(name="Local course", branch=self.host)
+        self.super_admin = User.objects.create_user(username="shared-super", application_role=User.ApplicationRole.SUPER_ADMIN)
+        self.host_admin = User.objects.create_user(username="shared-host-admin", application_role=User.ApplicationRole.BRANCH_ADMIN, branch=self.host)
+        self.instructor = User.objects.create_user(username="shared-teacher", application_role=User.ApplicationRole.INSTRUCTOR, branch=self.host)
+        self.host_student = User.objects.create_user(username="shared-host-student", branch=self.host)
+        self.other_student = User.objects.create_user(username="shared-other-student", branch=self.other)
+        self.outside_student = User.objects.create_user(username="shared-outside-student", branch=self.outside)
+        self.payload = {
+            "name": "Shared cohort", "program": self.program.pk,
+            "is_shared": True, "participating_branches": [self.host.pk, self.other.pk],
+            "timezone": "America/New_York", "instructor": self.instructor.pk,
+        }
+
+    def test_create_and_enroll_only_selected_branches(self):
+        self.client.force_login(self.super_admin)
+        response = self.client.post("/api/cohorts/", self.payload, format="json")
+        self.assertEqual(response.status_code, 201, response.json())
+        self.assertTrue(response.json()["is_shared"])
+        self.assertEqual(set(response.json()["participating_branches"]), {self.host.pk, self.other.pk})
+        cohort_id = response.json()["id"]
+        for student in (self.host_student, self.other_student):
+            self.assertEqual(self.client.post(f"/api/cohorts/{cohort_id}/enrollments/", {"student": student.pk}, format="json").status_code, 201)
+        self.assertEqual(self.client.post(f"/api/cohorts/{cohort_id}/enrollments/", {"student": self.outside_student.pk}, format="json").status_code, 400)
+        self.assertIn(cohort_id, [item["id"] for item in self.client.get(f"/api/cohorts/?branch={self.other.pk}").json()])
+        with self.assertRaises(DjangoValidationError):
+            Enrollment.objects.create(cohort_id=cohort_id, student=self.outside_student)
+        cohort = Cohort.objects.get(pk=cohort_id)
+        assessment = Assessment.objects.create(cohort=cohort, title="Shared assessment", duration_seconds=60)
+        certificate = Certificate.objects.create(cohort=cohort, student=self.other_student, student_name="Learner", cohort_name=cohort.name, branch_name=self.other.name, pdf_data=b"%PDF-test", issued_by=self.super_admin)
+        self.client.force_login(self.host_admin)
+        self.assertEqual(self.client.get(f"/api/cohorts/{cohort_id}/").status_code, 404)
+        self.assertEqual(self.client.get(f"/api/assessments/{assessment.pk}/").status_code, 404)
+        self.assertNotIn(assessment.pk, [item["id"] for item in self.client.get("/api/assessments/").json()])
+        self.assertEqual(self.client.get(f"/api/certificates/{certificate.pk}/download/").status_code, 403)
+        self.assertEqual(self.client.post("/api/assessments/", {"cohort": cohort_id, "title": "Denied", "duration_seconds": 60}, format="json").status_code, 400)
+        self.client.force_login(self.instructor)
+        self.assertEqual(self.client.get(f"/api/cohorts/{cohort_id}/").status_code, 200)
+
+    def test_only_super_admin_can_create_shared_and_selection_is_fixed(self):
+        self.client.force_login(self.host_admin)
+        self.assertEqual(self.client.post("/api/cohorts/", self.payload, format="json").status_code, 400)
+        self.client.force_login(self.super_admin)
+        for changes in (
+            {"program": self.local_program.pk},
+            {"participating_branches": [self.host.pk]},
+            {"branch": self.host.pk},
+            {"timezone": "not/a-timezone"},
+        ):
+            response = self.client.post("/api/cohorts/", {**self.payload, **changes}, format="json")
+            self.assertEqual(response.status_code, 400, response.json())
+        response = self.client.post("/api/cohorts/", self.payload, format="json")
+        self.assertEqual(response.status_code, 201, response.json())
+        cohort_id = response.json()["id"]
+        self.assertEqual(self.client.patch(f"/api/cohorts/{cohort_id}/", {"participating_branches": [self.host.pk, self.outside.pk]}, format="json").status_code, 400)
+        self.assertEqual(self.client.patch(f"/api/cohorts/{cohort_id}/", {"timezone": "UTC"}, format="json").status_code, 400)
+        self.assertEqual(self.client.patch(f"/api/cohorts/{cohort_id}/", {"is_shared": False}, format="json").status_code, 400)
+
+    def test_shared_session_uses_cohort_timezone(self):
+        self.client.force_login(self.super_admin)
+        created = self.client.post("/api/cohorts/", self.payload, format="json")
+        self.assertEqual(created.status_code, 201, created.json())
+        cohort_id = created.json()["id"]
+        self.assertEqual(self.client.post(f"/api/cohorts/{cohort_id}/enrollments/", {"student": self.other_student.pk}, format="json").status_code, 201)
+        response = self.client.post(f"/api/cohorts/{cohort_id}/sessions/", {
+            "title": "Shared session", "date": "2026-01-02", "start_time": "18:00", "end_time": "19:00",
+        }, format="json")
+        self.assertEqual(response.status_code, 201, response.json())
+        self.assertEqual(response.json()["timezone"], "America/New_York")
+        self.client.force_login(self.other_student)
+        with patch("apps.core.views.timezone.now", return_value=timezone.make_aware(datetime(2026, 1, 2, 20, 0))):
+            response = self.client.get("/api/student/sessions/")
+        self.assertEqual(len(response.json()), 1)
+        self.assertEqual(response.json()[0]["timezone"], "America/New_York")
+        with patch("apps.core.management.commands.send_session_reminders.timezone.now", return_value=timezone.make_aware(datetime(2026, 1, 2, 20, 0))):
+            call_command("send_session_reminders", stdout=StringIO())
+        reminder = Notification.objects.get(recipient=self.other_student, session_id=response.json()[0]["id"])
+        self.assertIn("America/New_York", reminder.message)
+
+    def test_shared_assessment_uses_isolated_cohort_question_bank(self):
+        self.client.force_login(self.super_admin)
+        response = self.client.post("/api/cohorts/", self.payload, format="json")
+        self.assertEqual(response.status_code, 201, response.json())
+        cohort_id = response.json()["id"]
+        self.assertIsNone(response.json()["branch"])
+        self.assertEqual(self.client.post(f"/api/cohorts/{cohort_id}/enrollments/", {"student": self.other_student.pk}, format="json").status_code, 201)
+        self.client.force_login(self.instructor)
+        question = self.client.post(f"/api/question-bank/questions/?cohort={cohort_id}", {
+            "prompt": "Shared question", "question_type": "SINGLE",
+            "options": [{"text": "Yes", "is_correct": True}, {"text": "No", "is_correct": False}],
+        }, format="json")
+        self.assertEqual(question.status_code, 201, question.json())
+        self.assertEqual(question.json()["cohort"], cohort_id)
+        self.assertIsNone(question.json()["branch"])
+        assessment = self.client.post("/api/assessments/", {
+            "title": "Shared quiz", "cohort": cohort_id, "duration_seconds": 300,
+            "questions": [{"question": question.json()["id"]}],
+        }, format="json")
+        self.assertEqual(assessment.status_code, 201, assessment.json())
+        self.assertIsNone(assessment.json()["branch"])
+        self.assertEqual(self.client.post(f"/api/assessments/{assessment.json()['id']}/publish/").status_code, 200)
+        self.client.force_login(self.super_admin)
+        requirements = self.client.put(f"/api/cohorts/{cohort_id}/graduation-requirements/", {
+            "minimum_attendance": 0, "minimum_assessment_score": 0, "required_assessments": [assessment.json()["id"]],
+        }, format="json")
+        self.assertEqual(requirements.status_code, 200, requirements.json())
+        report = self.client.get(f"/api/cohorts/{cohort_id}/results/")
+        self.assertEqual(report.status_code, 200, report.json())
+        self.assertEqual(report.json()["cohort"]["branch"], "Organization-wide")
+        finalized = self.client.post(f"/api/cohorts/{cohort_id}/results/finalize/")
+        self.assertEqual(finalized.status_code, 201, finalized.json())
+        certificate = self.client.post(f"/api/cohorts/{cohort_id}/certificates/", {
+            "student": self.other_student.pk,
+            "file": SimpleUploadedFile("certificate.pdf", b"%PDF-1.4\n%%EOF\n", content_type="application/pdf"),
+        }, format="multipart")
+        self.assertEqual(certificate.status_code, 201, certificate.json())
+        self.assertEqual(certificate.json()["branch_name"], self.other.name)
+        self.client.force_login(self.other_student)
+        self.assertEqual(self.client.post(f"/api/student/assessments/{assessment.json()['id']}/attempts/").status_code, 201)
+        self.client.force_login(self.host_admin)
+        self.assertEqual(self.client.get(f"/api/question-bank/questions/?cohort={cohort_id}").status_code, 404)
+        self.assertEqual(self.client.get(f"/api/question-bank/questions/{question.json()['id']}/").status_code, 404)
+
+    def test_instructor_from_any_participating_branch_can_be_assigned(self):
+        instructor = User.objects.create_user(username="shared-other-teacher", application_role=User.ApplicationRole.INSTRUCTOR, branch=self.other)
+        outsider = User.objects.create_user(username="shared-outside-teacher", application_role=User.ApplicationRole.INSTRUCTOR, branch=self.outside)
+        self.client.force_login(self.super_admin)
+        denied = self.client.post("/api/cohorts/", {**self.payload, "instructor": outsider.pk}, format="json")
+        self.assertEqual(denied.status_code, 400)
+        created = self.client.post("/api/cohorts/", {**self.payload, "instructor": instructor.pk}, format="json")
+        self.assertEqual(created.status_code, 201, created.json())
+        self.assertIsNone(created.json()["branch"])
+        self.client.force_login(instructor)
+        self.assertEqual(self.client.get(f"/api/cohorts/{created.json()['id']}/").status_code, 200)
+
+    def test_shared_question_banks_are_isolated_between_cohorts(self):
+        instructor = User.objects.create_user(username="shared-other-teacher", application_role=User.ApplicationRole.INSTRUCTOR, branch=self.other)
+        self.client.force_login(self.super_admin)
+        first = self.client.post("/api/cohorts/", self.payload, format="json").json()
+        second = self.client.post("/api/cohorts/", {**self.payload, "name": "Another shared cohort", "instructor": instructor.pk}, format="json").json()
+        self.client.force_login(instructor)
+        question = self.client.post(f"/api/question-bank/questions/?cohort={second['id']}", {
+            "prompt": "Private question", "question_type": "SINGLE",
+            "options": [{"text": "Yes", "is_correct": True}, {"text": "No", "is_correct": False}],
+        }, format="json")
+        self.assertEqual(question.status_code, 201, question.json())
+        self.client.force_login(self.instructor)
+        self.assertEqual(self.client.get(f"/api/question-bank/questions/?cohort={second['id']}").status_code, 404)
+        self.assertEqual(self.client.get(f"/api/question-bank/questions/{question.json()['id']}/").status_code, 404)
+        denied = self.client.post("/api/assessments/", {
+            "title": "Wrong cohort", "cohort": first["id"], "duration_seconds": 300,
+            "questions": [{"question": question.json()["id"]}],
+        }, format="json")
+        self.assertEqual(denied.status_code, 400)
+
+
 class CohortAPITests(APITestCase):
     def setUp(self):
         self.central = Branch.objects.create(name="Central")
@@ -734,6 +1223,27 @@ class CohortAPITests(APITestCase):
         response = self.client.get(f"/api/cohorts/{cohort.pk}/")
 
         self.assertEqual(response.status_code, 404)
+
+    def test_shared_cohort_is_not_visible_to_branch_admins(self):
+        program = Program.objects.create(name="Shared training")
+        cohort = self.create_cohort(program=program, is_shared=True, timezone="UTC")
+        cohort.participating_branches.add(self.central, self.north)
+        for admin in (self.branch_admin, self.north_admin):
+            self.client.force_login(admin)
+            self.assertEqual(self.client.get(f"/api/cohorts/{cohort.pk}/").status_code, 404)
+            self.assertNotIn(cohort.pk, [item["id"] for item in self.client.get("/api/cohorts/").json()])
+        self.client.force_login(self.instructor)
+        self.assertEqual(self.client.get(f"/api/cohorts/{cohort.pk}/").status_code, 200)
+        self.client.force_login(self.super_admin)
+        self.assertEqual(self.client.get(f"/api/cohorts/{cohort.pk}/").status_code, 200)
+
+    def test_shared_cohort_requires_global_program_and_timezone(self):
+        local_program = Program.objects.create(name="Branch training", branch=self.central)
+        with self.assertRaises(DjangoValidationError):
+            self.create_cohort(program=local_program, is_shared=True, timezone="UTC")
+        global_program = Program.objects.create(name="Global training")
+        with self.assertRaises(DjangoValidationError):
+            self.create_cohort(program=global_program, is_shared=True, timezone="invalid-zone")
 
     def test_instructor_must_be_assigned_to_cohort_branch(self):
         self.client.force_login(self.branch_admin)

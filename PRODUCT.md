@@ -18,13 +18,13 @@ The user model defaults to Student. Managed account creation explicitly chooses 
 
 ## Product Purpose
 
-MembershipHub centrally manages church membership classes across multiple branches while allowing each branch to run cohorts and manage students, instructors, sessions, attendance, assessments, and results.
+Training Hub centrally manages church training across multiple branches while allowing each branch to run cohorts and manage students, instructors, sessions, attendance, assessments, and results.
 
 The first successful workflow is for a Branch Admin to establish a ready-to-run cohort: create the cohort, assign an instructor, and register or enroll students in the branch.
 
 ## Positioning
 
-MembershipHub combines organization-wide oversight with branch-level operations in one system, while preserving branch data isolation and historical cohort records.
+Training Hub combines organization-wide oversight with branch-level operations in one system, while preserving branch data isolation and historical cohort records.
 
 ## Operating Context
 
@@ -199,7 +199,7 @@ These may be addressed in separate workflows.
 
 ## Brand Commitments
 
-The product name is MembershipHub. The current visual identity and component guidance are recorded in `DESIGN.md`.
+The product name is Training Hub. The current visual identity and component guidance are recorded in `DESIGN.md`.
 
 The interface direction is professional education-management SaaS:
 

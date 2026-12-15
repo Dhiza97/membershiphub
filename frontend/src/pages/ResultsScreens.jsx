@@ -68,7 +68,7 @@ function CohortResults({ snapshot, cohort, user, busy, onSaveRequirements, onFin
       return matchesQuery && (eligibilityFilter === 'ALL' || row.eligibility === eligibilityFilter)
     }),
   } : null
-  const isAvailable = (assessment) => assessment.status === 'PUBLISHED' && assessment.branch === cohort.branch && (
+  const isAvailable = (assessment) => assessment.status === 'PUBLISHED' && (cohort.is_shared || assessment.branch === cohort.branch) && (
     assessment.cohort === cohort.id
   )
   const availableAssessments = snapshot.assessments.filter((assessment) => isAvailable(assessment) || requirements?.required_assessments.includes(assessment.id)).map((assessment) => isAvailable(assessment) ? assessment : { ...assessment, title: `${assessment.title} (no longer assigned)` })
